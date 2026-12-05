@@ -11,6 +11,7 @@ import { espotaSend } from './espota.js';
 import { checkBoard, boardHeader, boardIni } from '../editor/js/boardcheck.js';
 import { checkLibFiles, planLibFiles, folderList, topFolder, MARKER } from '../editor/js/libfiles.js';
 import { listRegistry, fetchEntry, RegistryError } from './registry.mjs';
+import { saveLibrary, readLibrary, listLibraries } from './libstore.mjs';
 import { checkForUpdate, downloadFile, cleanOldDownloads, installKind, appVersion, readSettings, writeSettings, canApply, checkSource, RUN_LINE, DEFAULT_URL } from './update.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,6 +21,8 @@ const FIRMWARE = process.env.ESPLADDER_FIRMWARE ? path.resolve(process.env.ESPLA
 const LIBDIR = path.join(FIRMWARE, 'lib');
 // The user's data folder, set by the launcher in an installed copy. A dev copy has none and nothing to update.
 const DATA = process.env.ESPLADDER_DATA ? path.resolve(process.env.ESPLADDER_DATA) : null;
+// Libraries kept on this computer (helper/libstore.mjs). Not inside the firmware folder, which PlatformIO scans. A dev copy keeps them in the project folder, ignored by git.
+const LIBSTORE = process.env.ESPLADDER_LIBSTORE ? path.resolve(process.env.ESPLADDER_LIBSTORE) : DATA ? path.join(DATA, 'libraries') : path.join(ROOT, '.saved-libraries');
 const KIND = installKind({ app: ROOT });
 const VERSION = appVersion(ROOT);
 // A dev copy (run from the source folder) uses its own port, so it runs beside the installed one (9091). A different port is a
@@ -322,7 +325,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && !originOk(req)) return json(res, 403, { error: 'bad origin' });
     if (url.pathname === '/api/env') {
       if (!pio) pio = findPio();
-      return json(res, 200, { helper: true, ver: 11, serial: true, pio: pio ? pio.version : null, firmware: FIRMWARE, libdir: LIBDIR, kind: KIND, version: VERSION });
+      return json(res, 200, { helper: true, ver: 12, serial: true, libstore: true, pio: pio ? pio.version : null, firmware: FIRMWARE, libdir: LIBDIR, kind: KIND, version: VERSION });
     }
     // ---------- shared registry (helper/registry.mjs): read only, everything returned has been signature and hash checked ----------
     if (url.pathname === '/api/registry/list' || url.pathname === '/api/registry/entry') {
@@ -332,6 +335,17 @@ const server = http.createServer(async (req, res) => {
         const r = await fetchEntry(url.searchParams.get('kind'), url.searchParams.get('id'), o);
         return json(res, 200, { entry: r.entry, tier: r.tier, review: r.lint.review, data: r.data });
       } catch (e) { return json(res, e instanceof RegistryError ? 502 : 500, { error: String(e.message || e) }); }
+    }
+    // ---------- libraries saved on this computer (helper/libstore.mjs) ----------
+    if (url.pathname.startsWith('/api/libstore/')) {
+      try {
+        if (url.pathname === '/api/libstore/list') return json(res, 200, { libraries: listLibraries(LIBSTORE) });
+        if (url.pathname === '/api/libstore/entry') {
+          const r = readLibrary(LIBSTORE, url.searchParams.get('id'));
+          return r ? json(res, 200, r) : json(res, 404, { error: 'no such saved library' });
+        }
+        if (url.pathname === '/api/libstore/save' && req.method === 'POST') return json(res, 200, { ok: true, ...saveLibrary(LIBSTORE, JSON.parse(await readBody(req))) });
+      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
     }
     // ---------- updates (helper/update.mjs) ----------
     if (url.pathname === '/api/update/info') {

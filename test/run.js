@@ -2170,5 +2170,60 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(checkBoard({ format: 'espladder-board', id: 'snip_board', name: 'Snip', pioEnv: 'snip_board', chip: 'ESP32', led: 2, pins: [{ pin: 2, caps: 'io' }], reserved: [], pio: { board: 'esp32dev' }, requires: [JSON.parse(requiresSnippet({ id: 'ioexp', name: 'x', version: '1.2.0' }))] }, []).errors.length === 0, 'copy: what the button copies is accepted by the board check');
 }
 
+// ---- libraries saved on this computer ----
+{
+  const ls = await import('../helper/libstore.mjs');
+  const { planRequires: plan2, savedSatisfies } = await import('../editor/js/requires.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'espstore-'));
+  const mk = (over = {}) => ({ id: 'exio', name: 'Onboard relays', include: ['Wire.h'], deps: [], type: 'Exio', settings: [{ name: 'address', type: 'int', label: 'I2C address', default: 32 }], new: 'new Exio(address)', functions: [{ id: 'on', name: 'EXIO_ON', label: 'Turn a relay on', args: [], ret: null, code: '{obj}.on();' }], ...over });
+  ok(ls.listLibraries(path.join(dir, 'nothing')).length === 0, 'store: a missing folder lists nothing');
+  ok(ls.saveLibrary(dir, mk({ version: '1.2.0' })).id === 'exio' && fs.existsSync(path.join(dir, 'exio.json')), 'store: a library is saved as <id>.json');
+  ok(!fs.readdirSync(dir).some((n) => n.endsWith('.tmp')), 'store: no half written file is left behind');
+  const l = ls.listLibraries(dir);
+  ok(l.length === 1 && l[0].id === 'exio' && l[0].version === '1.2.0' && l[0].tier === 'manifest' && l[0].functions === 1, 'store: the list gives id, version, tier and size');
+  const back = ls.readLibrary(dir, 'exio');
+  ok(back && back.data.version === '1.2.0' && back.review.length === 0, 'store: a saved library reads back whole');
+  ls.saveLibrary(dir, mk({ version: '1.3.0' }));
+  ok(ls.listLibraries(dir).length === 1 && ls.listLibraries(dir)[0].version === '1.3.0', 'store: saving again replaces the copy');
+  const throws = (f) => { try { f(); return false; } catch { return true; } };
+  ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, mk({ id: 'pulse' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id, a built in id and a bad manifest are refused');
+  ok(ls.readLibrary(dir, '../exio') === null && ls.readLibrary(dir, 'missing') === null, 'store: a path like id or a missing library reads as nothing');
+  fs.writeFileSync(path.join(dir, 'bad1.json'), '{ not json'); fs.writeFileSync(path.join(dir, 'wrong.json'), JSON.stringify(mk({ id: 'other' })));
+  fs.writeFileSync(path.join(dir, 'broken.json'), JSON.stringify({ id: 'broken', name: 'x', functions: [] }));
+  ok(ls.listLibraries(dir).map((x) => x.id).join() === 'exio', 'store: a corrupt file, one whose id does not match its name, and an invalid manifest are skipped');
+  ls.saveLibrary(dir, mk({ id: 'stor', name: 'Storing', include: ['Wire.h', 'Preferences.h'] }));
+  ok(ls.readLibrary(dir, 'stor').tier === 'source' && ls.readLibrary(dir, 'stor').review.length > 0, 'store: a library that touches storage is read back flagged for review');
+
+  const savedList = [{ id: 'exio', version: '1.2.0', tier: 'manifest' }, { id: 'nover', version: null, tier: 'manifest' }];
+  ok(savedSatisfies(savedList, { id: 'exio' }) && savedSatisfies(savedList, { id: 'exio', version: '1.0.0' }) && !savedSatisfies(savedList, { id: 'exio', version: '2.0.0' }), 'saved: counts when new enough');
+  ok(savedSatisfies(savedList, { id: 'nover' }) && !savedSatisfies(savedList, { id: 'nover', version: '1.0.0' }) && !savedSatisfies(savedList, { id: 'none' }), 'saved: no stated version only counts when no minimum is asked');
+  const noReg = plan2([{ id: 'exio' }], null, savedList);
+  ok(noReg.add.length === 1 && noReg.add[0].source === 'saved' && noReg.missing.length === 0, 'plan: a saved copy is added with the registry out of reach');
+  const withReg = plan2([{ id: 'exio', version: '1.5.0' }], { list: [{ id: 'exio', version: '2.0.0', tier: 'manifest' }], revoked: [] }, savedList);
+  ok(withReg.add[0].source === 'registry', 'plan: a saved copy that is too old gives way to a newer one in the registry');
+  const gone = plan2([{ id: 'exio' }], { list: [], revoked: [{ id: 'exio' }] }, savedList);
+  ok(gone.add.length === 0 && /withdrawn/.test(gone.missing[0].why), 'plan: a withdrawn library is not added even when a saved copy exists');
+  ok(plan2([{ id: 'pulse' }], null, []).add[0].source === 'builtin', 'plan: built in still comes first');
+
+  // the helper's three endpoints
+  const hp = (port) => spawn(process.execPath, [path.join(here, '../helper/serve.js')], { env: { ...process.env, PORT: String(port), ESPLADDER_NO_OPEN: '1', ESPLADDER_LIBSTORE: path.join(dir, 'viahelper') }, stdio: 'ignore' });
+  const h = hp(9196);
+  try {
+    let up = false; for (let i = 0; i < 60 && !up; i++) { try { up = (await fetch('http://localhost:9196/api/env')).ok; } catch { await new Promise((x) => setTimeout(x, 100)); } }
+    ok(up, 'store: the helper starts');
+    const env2 = await (await fetch('http://localhost:9196/api/env')).json();
+    ok(env2.ver >= 12 && env2.libstore === true, 'store: the helper is version 12 or newer and says it has the store');
+    const post = (body, origin = 'http://localhost:9196') => fetch('http://localhost:9196/api/libstore/save', { method: 'POST', headers: { 'Content-Type': 'text/plain', Origin: origin }, body: JSON.stringify(body) });
+    ok((await post(mk({ version: '1.0.0' }))).ok, 'store: POST /api/libstore/save saves');
+    ok((await post(mk({ version: '1.0.0' }), 'http://evil.example')).status === 403, 'store: a save from another origin is refused');
+    ok((await post(mk({ id: '../x' }))).status === 400, 'store: a bad id is refused with 400');
+    const lst = await (await fetch('http://localhost:9196/api/libstore/list')).json();
+    ok(lst.libraries.length === 1 && lst.libraries[0].id === 'exio', 'store: GET /api/libstore/list gives what was saved');
+    const en = await fetch('http://localhost:9196/api/libstore/entry?id=exio');
+    ok(en.ok && (await en.json()).data.id === 'exio', 'store: GET /api/libstore/entry gives one library');
+    ok((await fetch('http://localhost:9196/api/libstore/entry?id=nope')).status === 404 && (await fetch('http://localhost:9196/api/libstore/entry?id=..%2Fexio')).status === 404, 'store: a missing or path like id is 404');
+  } finally { h.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 console.log(`${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

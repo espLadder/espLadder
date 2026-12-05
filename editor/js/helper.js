@@ -117,3 +117,13 @@ export async function helperEditorBundle() {
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `helper answered ${r.status}`); }
   return new Uint8Array(await r.arrayBuffer());
 }
+
+// Libraries kept on this computer (helper/libstore.mjs, helper version 12 and up).
+const storeGet = async (url) => { const r = await fetch(url); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; };
+export const libStoreList = async () => (await storeGet('/api/libstore/list')).libraries;
+export const libStoreEntry = (id) => storeGet(`/api/libstore/entry?${new URLSearchParams({ id })}`);   // { data, tier, review }
+export async function libStoreSave(man) {
+  const r = await fetch('/api/libstore/save', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(man) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+}

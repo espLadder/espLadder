@@ -11,6 +11,9 @@ tools/out/
 # Generated: the hosted single file build, rebuilt by tools/build_artifact.mjs
 dist/
 
+# Libraries saved on this computer by a dev copy of the helper (helper/libstore.mjs)
+.saved-libraries/
+
 # Local scratch
 .chk_test.sh
 *.log

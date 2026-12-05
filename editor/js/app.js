@@ -12,7 +12,7 @@ import { checkBoard } from './boardcheck.js';
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
-import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile } from './helper.js';
+import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave } from './helper.js';
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { PulseSim, ioxScale } from './ioext.js';
@@ -3355,7 +3355,30 @@ function addManifest(m, settings) {
   m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || [];
   if (BUILTIN[m.id]) throw new Error('That id is built in');
   addInstance(m, settings);
+  keepOnThisComputer(m);
   return m;
+}
+// Every library added to a project is also saved on this computer (helper/libstore.mjs), so it can be added to another project
+// later without pasting it again. Best effort: without the helper there is no place to keep it, and a failure only gets a note.
+async function keepOnThisComputer(man) {
+  try {
+    helper = helper || await helperEnv();
+    if (!helper || !(helper.ver >= 12)) return;
+    await libStoreSave(man);
+  } catch (err) { cons('warn', `Could not keep ${man.name} on this computer for next time: ${err.message}`, false); }
+}
+// Adds a library kept on this computer, with the same custom code warning as one from the shared registry.
+async function addSavedLibrary(id) {
+  try {
+    const r = await libStoreEntry(id);
+    if (r.tier === 'source' || (r.review && r.review.length)) {
+      const why = (r.review || []).slice(0, 5).map((x) => '- ' + x).join('\n');
+      if (!(await askDialog({ title: `${r.data.name} includes custom code`, text: `This library carries C++ that will be built into your firmware and run on your board. It is the copy saved on this computer when it was added before.${why ? `\n\nFlagged for a closer look:\n${why}` : ''}`, ok: 'Add anyway', wide: true }))) return null;
+    }
+    const added = addManifest(r.data);
+    await installLibFiles(added);
+    return added;
+  } catch (err) { toast(`Library: ${err.message}`); return null; }
 }
 
 // ---------- libraries a board requires (boardcheck.js "requires") ----------
@@ -3371,26 +3394,30 @@ async function offerRequires(b, { deliberate = true } = {}) {
   if (!deliberate && (project.dismissedRequires || []).includes(b.id)) return;
   requiresBusy = true;
   try {
-    let reg = null;
+    let reg = null, saved = [];
     if (unmet.some((r) => !BUILTIN[r.id])) {
       helper = helper || await helperEnv();
+      if (helper && helper.ver >= 12) { try { saved = await libStoreList(); } catch { saved = []; } }
       if (helper) { try { const r = await registryList(); reg = { list: r.entries.filter((e) => e.kind === 'library'), revoked: (r.revoked || []).filter((x) => x.kind === 'library') }; } catch { reg = null; } }
     }
-    const plan = planRequires(unmet, reg);
+    const plan = planRequires(unmet, reg, saved);
     // fetch what will be added, so the user sees any custom code warning before saying yes (a board can't skip the library review)
     const ready = [];
     for (const p of plan.add) {
       if (p.source === 'builtin') { ready.push({ ...p, man: BUILTIN[p.req.id], name: manName(BUILTIN[p.req.id]) }); continue; }
-      try { const r = await registryEntry('library', p.req.id); ready.push({ ...p, man: r.entry && r.entry.version ? { ...r.data, version: r.entry.version } : r.data, name: r.data.name, code: r.tier === 'source' || (r.review && r.review.length), review: r.review || [] }); }
+      try { const r = p.source === 'saved' ? await libStoreEntry(p.req.id) : await registryEntry('library', p.req.id); ready.push({ ...p, man: p.source === 'registry' && r.entry && r.entry.version ? { ...r.data, version: r.entry.version } : r.data, name: r.data.name, code: r.tier === 'source' || (r.review && r.review.length), review: r.review || [] }); }
       catch { plan.missing.push({ req: p.req, why: 'it could not be fetched from the shared library' }); }
     }
     const lines = [];
     if (ready.length) {
       lines.push(`${b.name} needs ${ready.length === 1 ? 'this library' : 'these libraries'}:`);
-      for (const r of ready) lines.push(`  - ${r.name}${r.code ? ' (includes custom code)' : ''}`);
+      for (const r of ready) lines.push(`  - ${r.name}${r.source === 'saved' ? ' (saved on this computer)' : ''}${r.code ? ' (includes custom code)' : ''}`);
       const flagged = ready.filter((r) => r.code);
       if (flagged.length) {
-        lines.push('', 'Custom code is built into your firmware and runs on your board. It is signed by the registry owner and matches what was published, but read what it does before you rely on it.');
+        const how = flagged.every((r) => r.source === 'registry') ? 'It is signed by the registry owner and matches what was published, but read what it does before you rely on it.'
+          : flagged.every((r) => r.source === 'saved') ? 'It is the copy saved on this computer when it was added before. Read what it does before you rely on it.'
+          : 'Read what it does before you rely on it.';
+        lines.push('', `Custom code is built into your firmware and runs on your board. ${how}`);
         for (const r of flagged) for (const x of r.review.slice(0, 5)) lines.push(`  - ${r.name}: ${x}`);
       }
     }
@@ -3637,6 +3664,16 @@ function openAddLibrary() {
     ...mine.map((man) => ({ man, desc: `From a manifest in this project (${(man.functions || []).length} instructions)` })),
   ];
   const has = (id) => (project.libs || []).some((l) => l.id === id);
+  // libraries kept on this computer that this project does not have yet, filled in when the helper answers
+  (async () => {
+    try {
+      helper = helper || await helperEnv();
+      if (!helper || !(helper.ver >= 12)) return;
+      const mineIds = new Set([...Object.keys(project.manifests || {}), ...Object.keys(BUILTIN)]);
+      for (const e of await libStoreList()) if (!mineIds.has(e.id)) rows.push({ man: { id: e.id, name: e.name, version: e.version }, saved: true, desc: `Saved on this computer (${e.functions} instructions)` });
+      if ($('#alRows') && $('#alSearch')) draw($('#alSearch').value);
+    } catch { /* no helper or no saved libraries: the list stays as it is */ }
+  })();
   const draw = (q) => {
     const k = (q || '').trim().toLowerCase();
     const list = rows.filter((r) => !k || `${r.man.name} ${r.man.id} ${r.desc} ${(r.man.functions || []).map((f) => f.name).join(' ')}`.toLowerCase().includes(k));
@@ -3659,7 +3696,7 @@ function openAddLibrary() {
   $('#alBrowse').onclick = async () => { helper = helper || await helperEnv(); close(); browseShared('library', () => openAddLibrary()); };
   $('#alSearch').addEventListener('input', (e) => draw(e.target.value));
   $('#alSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#alRows button.primary[data-al]')?.click(); } });  // Enter adds the first match
-  m.onclick = (e) => {
+  m.onclick = async (e) => {
     const more = e.target.closest('[data-alm]');
     if (more) { const r = rows.find((x) => x.man.id === more.dataset.alm); if (r) menuUnder(more, [{ label: 'About', fn: () => libAbout(r.man) }]); return; }
     const b = e.target.closest('[data-al]'); if (!b) return;
@@ -3667,6 +3704,13 @@ function openAddLibrary() {
     if (id === '__paste') { close(); $('#manbox')?.classList.remove('hidden'); if ($('#manText')) { $('#manText').value = ''; $('#manText').focus(); } return; }
     if (id === '__skill') { close(); openSkillPopup('espladder-library-manifest'); return; }
     const r = rows.find((x) => x.man.id === id); if (!r) return;
+    if (r.saved) {
+      b.disabled = true;
+      const added = await addSavedLibrary(id);
+      if (added) { rows.splice(rows.indexOf(r), 1, { man: added, desc: `From a manifest in this project (${(added.functions || []).length} instructions)` }); }
+      if ($('#alSearch')) draw($('#alSearch').value);
+      return;
+    }
     addInstance(r.man);
     draw($('#alSearch').value);
   };
