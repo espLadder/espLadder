@@ -1615,6 +1615,8 @@ function crossCheck(name, proj, vectors, hooks) {
       const envr = await (await fetch('http://localhost:9194/api/env')).json();
       ok(envr.ver >= 7 && envr.libdir === lib, 'the helper reports the lib folder so the app can show it');
 
+      let pv = await post('/api/libs/preview', { files: good });
+      ok(pv.status === 200 && pv.json.write === 3 && pv.json.mark === 1 && !fs.existsSync(path.join(lib, 'MyLib')), 'preview: new files are counted and nothing is written');
       let r = await apply(good);
       ok(r.status === 200 && r.json.wrote === 3, `three files written (${JSON.stringify(r.json)})`);
       ok(fs.readFileSync(path.join(lib, 'MyLib', 'src', 'MyLib.h'), 'utf8') === good['MyLib/src/MyLib.h'], 'the file on disk is what the manifest said');
@@ -1625,6 +1627,8 @@ function crossCheck(name, proj, vectors, hooks) {
       r = await apply(good);
       ok(r.json.wrote === 0 && r.json.unchanged === 3 && fs.statSync(path.join(lib, 'MyLib', 'src', 'MyLib.h')).mtimeMs === before, 'applying the same files again touches nothing, so PlatformIO does not rebuild');
 
+      pv = await post('/api/libs/preview', { files: good });
+      ok(pv.json.write === 0 && pv.json.remove === 0 && pv.json.conflicts.length === 0 && pv.json.unchanged === 3, 'preview: files already on disk and ours need nothing, so the app does not ask');
       const trimmed = { 'MyLib/library.json': good['MyLib/library.json'], 'MyLib/src/MyLib.h': '#pragma once\n// v2\n' };
       r = await apply(trimmed);
       ok(r.json.wrote === 1 && r.json.removed === 1 && !fs.existsSync(path.join(lib, 'MyLib', 'src', 'MyLib.cpp')), 'a file dropped from the manifest is removed from our folder');
@@ -1632,6 +1636,8 @@ function crossCheck(name, proj, vectors, hooks) {
       fs.mkdirSync(path.join(lib, 'Theirs', 'src'), { recursive: true });
       fs.writeFileSync(path.join(lib, 'Theirs', 'src', 'Theirs.h'), 'handwritten\n');
       const theirs = { 'Theirs/library.json': '{"name":"Theirs"}', 'Theirs/src/Theirs.h': 'from the manifest\n' };
+      pv = await post('/api/libs/preview', { files: theirs });
+      ok(pv.status === 200 && pv.json.conflicts.join() === 'Theirs' && fs.readFileSync(path.join(lib, 'Theirs', 'src', 'Theirs.h'), 'utf8') === 'handwritten\n', 'preview: a folder the user made shows as a conflict and is left alone');
       r = await apply(theirs);
       ok(r.status === 409 && r.json.conflicts.join() === 'Theirs' && fs.readFileSync(path.join(lib, 'Theirs', 'src', 'Theirs.h'), 'utf8') === 'handwritten\n', 'a folder the user made is refused, not overwritten');
       r = await apply(theirs, true);

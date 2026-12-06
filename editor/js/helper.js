@@ -74,6 +74,16 @@ export async function libApply(glue, force = false) {
   return j;
 }
 
+// What libApply would do with these files, without doing it: { write, remove, mark, conflicts, unchanged }.
+// Null when the helper cannot say (an older one), so the caller asks the user as before.
+export async function libPreview(files) {
+  try {
+    const r = await fetch('/api/libs/preview', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ files }) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+
 // Opens the firmware lib folder in Explorer, Finder or the Linux file manager.
 export async function libReveal() {
   const r = await fetch('/api/libs/reveal', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' });

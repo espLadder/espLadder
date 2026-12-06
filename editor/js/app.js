@@ -12,7 +12,7 @@ import { checkBoard } from './boardcheck.js';
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
-import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave } from './helper.js';
+import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libPreview, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave } from './helper.js';
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { PulseSim, ioxScale } from './ioext.js';
@@ -3299,7 +3299,10 @@ async function installLibFiles(man) {
     return;
   }
   const list = Object.keys(files).sort().map((f) => '  ' + f).join('\n');
-  if (!(await askDialog({ title: 'Write the library files', text: `This manifest brings ${libFilesSummary(files)}.\n\nThey will be written into:\n${where}\n\n${list}\n\nWrite them now?`, ok: 'Write them', wide: true }))) {
+  // Everything already on disk and ours: nothing to ask. The glue still needs writing, which is quiet.
+  const pre = helper.ver >= 13 ? await libPreview(files) : null;
+  const nothingToWrite = !!pre && !pre.write && !pre.remove && !(pre.conflicts || []).length;
+  if (!nothingToWrite && !(await askDialog({ title: 'Write the library files', text: `This manifest brings ${libFilesSummary(files)}.\n\nThey will be written into:\n${where}\n\n${list}\n\nWrite them now?`, ok: 'Write them', wide: true }))) {
     cons('warn', 'The library source files were not written. They stay in the project and the next firmware build writes them.');
     return;
   }
@@ -3310,7 +3313,7 @@ async function installLibFiles(man) {
     if (r.unchanged) bits.push(`${r.unchanged} already up to date`);
     if (r.removed) bits.push(`${r.removed} removed`);
     cons('info', `Library source files in ${where}: ${bits.join(', ')}.`);
-    toast(`${r.wrote} library file${r.wrote === 1 ? '' : 's'} written into the firmware folder`);
+    if (r.wrote) toast(`${r.wrote} library file${r.wrote === 1 ? '' : 's'} written into the firmware folder`);
   };
   try { done(await libApply(glue)); } catch (e) {
     if (!e.conflicts) return fail('Library files: ' + e.message);

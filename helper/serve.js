@@ -252,6 +252,16 @@ function writeLibFiles(files, force) {
   return { wrote: Object.keys(plan.write).length, removed: plan.remove.length, unchanged: plan.unchanged, folders: plan.mark, forced: force ? plan.conflicts : [] };
 }
 
+// What writing these files would do, without doing it. The editor asks first, so it can skip its
+// "write the files?" question when everything is already on disk.
+function previewLibFiles(files) {
+  if (typeof files !== 'object' || files === null || Array.isArray(files)) throw new Error('bad request');
+  const bad = checkLibFiles(files);
+  if (bad.length) throw new Error(bad.slice(0, 4).join('; '));
+  const plan = planLibFiles(files, folderState(folderList(files)), false);
+  return { write: Object.keys(plan.write).length, remove: plan.remove.length, mark: plan.mark.length /* every folder of ours, each run: not a sign of work */, conflicts: plan.conflicts, unchanged: plan.unchanged };
+}
+
 // Writes the generated glue, the dependency list and any library source files into the firmware project.
 function applyLibs({ cpp, header, deps, files, force }) {
   if (typeof cpp !== 'string' || typeof header !== 'string' || !Array.isArray(deps)) throw new Error('bad request');
@@ -325,7 +335,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && !originOk(req)) return json(res, 403, { error: 'bad origin' });
     if (url.pathname === '/api/env') {
       if (!pio) pio = findPio();
-      return json(res, 200, { helper: true, ver: 12, serial: true, libstore: true, pio: pio ? pio.version : null, firmware: FIRMWARE, libdir: LIBDIR, kind: KIND, version: VERSION });
+      return json(res, 200, { helper: true, ver: 13, serial: true, libstore: true, pio: pio ? pio.version : null, firmware: FIRMWARE, libdir: LIBDIR, kind: KIND, version: VERSION });
     }
     // ---------- shared registry (helper/registry.mjs): read only, everything returned has been signature and hash checked ----------
     if (url.pathname === '/api/registry/list' || url.pathname === '/api/registry/entry') {
@@ -508,6 +518,9 @@ const server = http.createServer(async (req, res) => {
         }
         if (url.pathname === '/api/libs/apply' && req.method === 'POST') {
           return json(res, 200, { ok: true, ...applyLibs(JSON.parse(await readBody(req))) });
+        }
+        if (url.pathname === '/api/libs/preview' && req.method === 'POST') {
+          return json(res, 200, { ok: true, ...previewLibFiles((JSON.parse(await readBody(req))).files || {}) });
         }
         if (url.pathname === '/api/libs/reveal' && req.method === 'POST') {
           revealLibDir();
