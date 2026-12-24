@@ -1,5 +1,5 @@
 // Ladder bytecode VM. No Arduino dependency so it can be built and tested on a PC.
-// Package format (LDR3) is documented in editor/js/package.js. Semantics mirror editor/js/vm.js.
+// Package format (LDR3/4/5) is documented in editor/js/package.js. Semantics mirror editor/js/vm.js.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -16,6 +16,7 @@
 #define LVM_MAX_DEV 16
 #define LVM_MAX_FORCE 64  // forces installed at once (editor/js/force.js MAX_FORCES)
 #define LVM_MAX_RETAIN 256  // retained slots (editor/js/compiler.js MAX_RETAIN)
+#define LVM_MAX_AIO 16  // analog and pulse pins (tag kinds analog in/out, pulse in/out), LDR5 only
 
 enum LvmOp : uint8_t {
   LVM_SOR = 0x01, LVM_EOR = 0x02,
@@ -45,6 +46,11 @@ struct LvmForce { uint16_t slot; int32_t value; };
 struct LvmInput { uint16_t slot; uint8_t pin; uint8_t mode; uint8_t invert; };
 struct LvmOutput { uint16_t slot; uint8_t pin; uint8_t invert; };
 struct LvmDev { uint16_t slot; uint8_t src; };
+// An analog or pulse pin (LDR5). kind: LVM_AIO_*. Slots used: analog in/out 1, pulse in 3 (count, FREQ as float, WIDTH us),
+// pulse out 2 (duty 0..100, FREQ Hz). flags: bits 0-1 pull (0 none, 1 up, 2 down), bits 2-3 edge (0 rising, 1 falling,
+// 2 both), bit 4 invert. param: pulse in noise filter (us), pulse out start frequency (Hz).
+enum LvmAioKind : uint8_t { LVM_AIO_AIN = 1, LVM_AIO_AOUT = 2, LVM_AIO_PIN = 3, LVM_AIO_POUT = 4 };
+struct LvmAio { uint16_t slot; uint8_t pin; uint8_t kind; uint8_t flags; uint32_t param; };
 struct LvmInit { uint16_t slot; int32_t value; };
 struct LvmLib { char name[24]; uint32_t hash; uint8_t nArgs; int32_t args[LVM_LIB_ARGS]; };
 struct LvmArg { int32_t i; const char* s; };
@@ -58,6 +64,8 @@ struct LvmProgram {
   LvmInput in[LVM_MAX_IO];
   LvmOutput out[LVM_MAX_IO];
   LvmDev dev[LVM_MAX_DEV];
+  uint8_t nAio;
+  LvmAio aio[LVM_MAX_AIO];
   LvmInit init[LVM_MAX_INIT];
   LvmRoutine prog[LVM_MAX_PROG];
   uint8_t nLib;

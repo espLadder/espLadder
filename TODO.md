@@ -5,6 +5,7 @@ _Last updated: 2026-12-24_
 <!-- Claude manages this section -->
 
 ## Up Next
+- Libraries Ticket 3 (firmware 0.4.0): try analog in/out and pulse in/out tags on a real board (DAC on ESP32 25/26, PWM elsewhere, pulse in counting with FREQ/WIDTH, pulse out with FREQ changed while running). Only compiled for four test definitions on core 3 and covered by host tests of the pulse/scaling math; the core 2 ledc branch is not compiled here. The firmware no longer drives an OLED: boards with a screen need it as a library (docs/later/oled-library.md).
 - Owner: add the old built-in boards (now test/fixtures/boards.json, in the new format) to the GitHub registry by hand. espLadder has none built in any more.
 - Setup flow (docs/setup-flow-design.md, branch claude/admiring-sagan-f420ps), firmware 0.3.0: try on real hardware. Only compiled for four test board definitions on Arduino ESP32 core 3 (pioarduino 3.2.1); the core 2 branches (default platform espressif32, LAN8720 on core 2, neopixelWrite) were not compiled here because the PlatformIO registry is blocked in the cloud session. Untested on a board:
   - blank board on USB: Download offers to install espLadder, then WiFi over USB, then the program

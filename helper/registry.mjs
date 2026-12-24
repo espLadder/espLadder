@@ -34,7 +34,7 @@ export const INDEX_FORMAT = 'espladder-registry';
 export const MAX_INDEX = 1_000_000;
 export const MAX_ENTRY = 2_000_000;
 export const KINDS = { board: { dir: 'boards', file: 'board.json' }, library: { dir: 'libraries', file: 'manifest.json' } };
-export const RESERVED_LIBS = ['oled', 'mqtt', 'pulse', 'ain', 'aout'];
+export const RESERVED_LIBS = ['mqtt'];  // ids a library may not take: the firmware has that part itself
 
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 

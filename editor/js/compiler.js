@@ -1,11 +1,27 @@
-// Compiles a project (tags + programs) into an LDR4 package.
+// Compiles a project (tags + programs) into an LDR3/4/5 package (see package.js).
 // Tags are referenced by name (or Name.MEMBER for timers and counters). Slots are assigned by model.js slotMap.
 import { buildMqttMap } from './mqtt.js';
-import { DEV_BASE, deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike } from './model.js';
+import { DEV_BASE, deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
 const MAX_RETAIN = 256;
 import { buildPackage } from './package.js';
-import { pinLabel, EXP_BASE } from './boardcheck.js';
+import { pinLabel, EXP_BASE, boardNetworks } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE } from './libs.js';
+
+// Chip facts for the analog kinds (not board facts: every board with the chip has them).
+// DAC: pins with a real analog output. ADC: pins that can read a voltage; adc2 ones do not work while WiFi is on (ESP32) or may fail.
+export const DAC_PINS = { ESP32: [25, 26], 'ESP32-S2': [17, 18] };
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+export const ADC_PINS = {
+  ESP32: { adc1: range(32, 39), adc2: [0, 2, 4, 12, 13, 14, 15, 25, 26, 27] },
+  'ESP32-S2': { adc1: range(1, 10), adc2: range(11, 20) },
+  'ESP32-S3': { adc1: range(1, 10), adc2: range(11, 20) },
+  'ESP32-C3': { adc1: range(0, 4), adc2: [5] },
+  'ESP32-C6': { adc1: range(0, 6), adc2: [] },
+  'ESP32-H2': { adc1: range(1, 5), adc2: [] },
+  'ESP32-P4': { adc1: range(16, 23), adc2: range(49, 54) },
+};
+const AIO_CODE = { analogIn: 1, analogOut: 2, pulseIn: 3, pulseOut: 4 };
+const MAX_AIO = 16;  // firmware/src/ladder_vm.h LVM_MAX_AIO
 
 const u32 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
 const f32bits = (v) => { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v, true); return b.getInt32(0, true); };
@@ -23,7 +39,7 @@ export function compileProject(project, board) {
   else if (use.usedPct >= 90 && use.holes > 0) warn(`The data table is ${use.usedPct}% used and ${use.holes} slots of it are holes left by deleted tags. Compact it before it runs out (Controller > Compact the data table and download, or Help > Tags and the data table).`, 'tags');
 
   // Tags, I/O mapping and initial values
-  const inputs = [], outputs = [], inits = [];
+  const inputs = [], outputs = [], inits = [], aios = [];
   const usedPins = new Map();
   const pinInfo = (p) => board?.pins.find((x) => x.pin === p);
   const reservedInfo = (p) => board?.reserved.find((x) => x.pin === p);
@@ -52,6 +68,8 @@ export function compileProject(project, board) {
       if (Number.isFinite(acc) && acc !== 0) inits.push({ slot: slot + MEMBERS[type].ACC, value: acc });
       return;
     }
+    if (isPinKind(t.kind) && type !== 'INT') { err(`Tag "${t.name}" is ${kindLabel(t.kind)}, which needs data type INT`, 'tags'); return; }
+    if (type === 'INT' && isPinKind(t.kind)) { pinKindTag(t, slot); return; }
     if (type === 'INT') { const v = Math.trunc(+t.init); if (Number.isFinite(v) && v !== 0) inits.push({ slot, value: v }); return; }
     if (type === 'REAL') { const v = +t.init; if (Number.isFinite(v) && v !== 0) inits.push({ slot, value: f32bits(v) }); return; }
     if (!KINDS.includes(t.kind)) { err(`Tag "${t.name}" has an unknown kind`, 'tags'); return; }
@@ -82,6 +100,43 @@ export function compileProject(project, board) {
     if (t.kind === 'input') inputs.push({ bit: slot, pin, mode: t.pull === 'up' ? 1 : t.pull === 'down' ? 2 : 0, invert: t.invert ? 1 : 0 });
     else outputs.push({ bit: slot, pin, invert: t.invert ? 1 : 0 });
   });
+
+  // An analog or pulse tag: a GPIO of the board itself, set up by the firmware (package table "aio").
+  function pinKindTag(t, slot) {
+    const k = t.kind, lbl0 = kindLabel(k);
+    if (!isInKind(k)) { const v = Math.trunc(+t.init); if (Number.isFinite(v) && v !== 0) inits.push({ slot, value: v }); }
+    const freq = Math.trunc(+(t.freq ?? 1000));
+    if (k === 'pulseOut') {
+      if (!(freq >= 1 && freq <= 40000000)) err(`Tag "${t.name}" (pulse out): the frequency must be 1 to 40000000 Hz (Tag properties)`, 'tags');
+      inits.push({ slot: slot + MEMBERS.PULSEOUT.FREQ, value: freq });
+    }
+    const filter = Math.trunc(+(t.filterUs ?? 0));
+    if (k === 'pulseIn' && !(filter >= 0 && filter <= 1000000)) err(`Tag "${t.name}" (pulse in): the noise filter must be 0 to 1000000 us (Tag properties)`, 'tags');
+    const hasPin = t.pin !== null && t.pin !== undefined && t.pin !== '';
+    if (!hasPin) { if (isInKind(k)) warn(`Tag "${t.name}" (${lbl0}) has no pin, it stays 0`, 'tags'); return; }
+    const pin = +t.pin, lbl = pinLabel(board, pin);
+    if (pin >= EXP_BASE) { err(`${lbl} (${t.name}) is an expander pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
+    if (board && !board.none) {
+      const r = reservedInfo(pin);
+      if (r) { err(`${lbl} (${t.name}) is reserved: ${r.why}`, 'tags'); return; }
+      const pi = pinInfo(pin);
+      if (!pi) { err(`${lbl} (${t.name}) is not in the pin list for ${board.name}`, 'tags'); return; }
+      if (!isInKind(k) && pi.caps === 'i') { err(`${lbl} (${t.name}) is input only`, 'tags'); return; }
+      if (isInKind(k) && pi.caps === 'o') { err(`${lbl} (${t.name}) is output only`, 'tags'); return; }
+      if (k === 'analogOut' && !(DAC_PINS[board.chip] || []).includes(pin)) warn(`${lbl} (${t.name}) has no real analog output on the ${board.chip}: it puts out PWM with the same average voltage (add a filter for a steady voltage)`, 'tags');
+      const adc = ADC_PINS[board.chip];
+      if (k === 'analogIn' && adc && !adc.adc1.includes(pin) && !adc.adc2.includes(pin)) warn(`${lbl} (${t.name}) cannot read a voltage on the ${board.chip}: it stays 0. Pick an analog pin`, 'tags');
+      else if (k === 'analogIn' && adc && adc.adc2.includes(pin) && boardNetworks(board).includes('wifi')) warn(`${lbl} (${t.name}) is on the second ADC of the ${board.chip}, which ${board.chip === 'ESP32' ? 'does not work' : 'may not read'} while WiFi is on: use pin ${adc.adc1[0]} to ${adc.adc1[adc.adc1.length - 1]}`, 'tags');
+      if (k === 'pulseIn' && board.chip === 'ESP32' && pin >= 34 && t.pull && t.pull !== 'none') warn(`${lbl} (${t.name}) has no internal pull resistor on the ESP32`, 'tags');
+    }
+    if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
+    usedPins.set(pin, t.name);
+    const pull = t.pull === 'up' ? 1 : t.pull === 'down' ? 2 : 0;
+    const edge = Math.max(0, PULSE_EDGES.indexOf(t.edge || 'rising'));
+    const flags = k === 'pulseIn' ? pull | (edge << 2) | (t.invert ? 16 : 0) : k === 'pulseOut' ? (t.invert ? 16 : 0) : 0;
+    aios.push({ slot, pin, kind: AIO_CODE[k], flags, param: k === 'pulseIn' ? filter : k === 'pulseOut' ? freq : 0 });
+  }
+  if (aios.length > MAX_AIO) err(`At most ${MAX_AIO} analog and pulse tags with a pin (there are ${aios.length})`, 'tags');
 
   const progIndex = new Map(project.programs.map((p, i) => [p.name, i]));
   if (progIndex.size !== project.programs.length) err('Program names must be unique', 'programs');
@@ -127,6 +182,8 @@ export function compileProject(project, board) {
         if (opts.writable && r.kind === 'const') { err(`${label}: ${what} must be a tag, not a number`, loc); return null; }
         if (opts.writable && r.tag?.kind === 'device') { err(`${label}: ${what} writes to device tag ${r.tag.name}, which only the board updates`, loc); return null; }
         if (opts.writable && r.tag?.kind === 'input' && (r.tag.type || 'BOOL') === 'BOOL') { err(`${label}: ${what} writes to input tag ${r.tag.name}`, loc); return null; }
+        if (opts.writable && r.tag?.kind === 'analogIn' && (r.tag.type || 'BOOL') === 'INT') { err(`${label}: ${what} writes to ${r.tag.name}, an analog in tag the board reads every scan`, loc); return null; }
+        if (opts.writable && r.member && (READONLY_MEMBERS[tagLayout(r.tag)] || []).includes(r.member)) { err(`${label}: ${what} writes to ${r.tag.name}.${r.member}, which the board measures (read only)`, loc); return null; }
         if (r.kind === 'slot' && !opts.writable && r.tag) readOnly.add(r.tag.name);
         if (r.kind === 'slot' && opts.writable) written.add(r.tag.name);
         return r;
@@ -286,11 +343,6 @@ export function compileProject(project, board) {
   for (const inst of project.libs || []) {
     const man = getManifest(project, inst.id);
     if (!man) { err(`Library ${inst.name} has no library definition "${inst.id}"`, 'libs'); continue; }
-    if (inst.id === 'oled' && board && !board.none && !board.oled) { err(`${board.name} has no OLED, remove the OLED library or pick a board with one`, 'libs'); continue; }
-    if (['pulse', 'ain', 'aout'].includes(inst.id) && board && !board.none) {
-      const pin = Math.trunc(+(inst.settings?.pin ?? -1));
-      if (pin >= EXP_BASE) err(`${inst.name}: ${pinLabel(board, pin)} is an expander pin; ${man.name || inst.id} needs a GPIO pin of the board itself`, 'libs');
-    }
     libs.push({ name: man.id, hash: manifestHash(man), args: (man.settings || []).map((st) => Math.trunc(+(inst.settings?.[st.name] ?? st.default ?? 0)) || 0) });
   }
   if (libs.length > 8) err('At most 8 library instances', 'libs');
@@ -300,14 +352,14 @@ export function compileProject(project, board) {
     if (t.kind === 'device') { warn(`Device tag "${t.name}" cannot be retained (the board overwrites it every scan)`, 'tags'); continue; }
     const ty = t.type || 'BOOL', base = sm.bases.get(t.name)?.base;
     if (base === undefined) continue;
-    const size = TYPE_SIZE[ty] || 1;
+    const size = TYPE_SIZE[tagLayout(t)] || 1;
     if (retains.length + size > MAX_RETAIN) { warn(`Too many retained slots (max ${MAX_RETAIN}); "${t.name}" and later tags were skipped`, 'tags'); break; }
     if (ty === 'TIMER' || ty === 'COUNTER') warn(`Tag "${t.name}" is a ${ty.toLowerCase()} — its accumulator changes every scan; values from up to ${project.retainPeriod || 30} s before a power cut may be lost`, 'tags');
     for (let i = 0; i < size; i++) retains.push(base + i);
   }
   const retainPeriod = Math.min(65535, Math.max(1, project.retainPeriod | 0 || 30));
   const ok = errors.length === 0;
-  const bytes = ok ? buildPackage({ scanMs, nSlots: Math.min(sm.total, DT_SIZE), inputs, outputs, inits, progs, libs, strings: Uint8Array.from(strBytes), retains, retainPeriod: retains.length ? retainPeriod : 0 }) : null;
+  const bytes = ok ? buildPackage({ scanMs, nSlots: Math.min(sm.total, DT_SIZE), inputs, outputs, inits, progs, libs, strings: Uint8Array.from(strBytes), retains, retainPeriod: retains.length ? retainPeriod : 0, aios }) : null;
   for (const m of buildMqttMap(project).problems) warn(m, 'Tags');
-  return { ok, errors, warnings, bytes, stats: { rungs: totalRungs, programs: project.programs.length, codeBytes: progs.reduce((a, p) => a + p.code.length, 0), inputs: inputs.filter((i) => i.pin < DEV_BASE).length, outputs: outputs.length, tags: project.tags.length, slots: sm.total } };
+  return { ok, errors, warnings, bytes, stats: { rungs: totalRungs, programs: project.programs.length, codeBytes: progs.reduce((a, p) => a + p.code.length, 0), inputs: inputs.filter((i) => i.pin < DEV_BASE).length, outputs: outputs.length, aios: aios.length, tags: project.tags.length, slots: sm.total } };
 }

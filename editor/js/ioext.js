@@ -4,7 +4,6 @@ export class PulseSim {
     this.edge = edge > 2 ? 2 : edge < 0 ? 0 : edge; this.filterUs = Math.max(0, filterUs);
     this.count = this.rises = 0; this.highUs = this.lowUs = this.periodUs = 0;
     this.lastRise = this.lastFall = this.lastAccept = 0; this.seenRise = this.seenFall = this.seenAny = false;
-    this.gateLast = this.gateRises = 0; this.hz = 0; this.gateInit = false;
   }
   onEdge(level, nowUs) {
     nowUs = nowUs >>> 0;
@@ -21,26 +20,20 @@ export class PulseSim {
       if (this.edge !== 0) this.count = (this.count + 1) >>> 0;
     }
   }
-  reset() { this.count = 0; }
-  widthUs(high) { return high ? this.highUs : this.lowUs; }
-  freq(nowMs, gateMs) {
-    if (gateMs < 10) gateMs = 10;
-    if (!this.gateInit) { this.gateInit = true; this.gateLast = nowMs; this.gateRises = this.rises; return this.hz; }
-    const dt = (nowMs - this.gateLast) >>> 0;
-    if (dt >= gateMs) { this.hz = Math.fround(((this.rises - this.gateRises) >>> 0) * 1000 / dt); this.gateLast = nowMs; this.gateRises = this.rises; }
-    return this.hz;
+  hz(nowUs) {
+    if (!this.seenRise || !this.periodUs) return 0;
+    const since = ((nowUs >>> 0) - this.lastRise) >>> 0;
+    if (since > 10000000) return 0;
+    const p = since > this.periodUs ? since : this.periodUs;
+    return Math.fround(1000000 / p);
   }
 }
-export function ioxScale(v, inLo, inHi, outLo, outHi) {
-  const f32 = Math.fround;
-  if (inHi === inLo) return outLo;
-  let f = f32(f32(v - inLo) / f32(inHi - inLo));
-  if (f < 0) f = 0; if (f > 1) f = 1;
-  return f32(outLo + f32(f * f32(outHi - outLo)));
-}
-export function ioxDuty(percent, bits) {
-  if (!(percent > 0)) return 0;
-  if (percent > 100) percent = 100;
-  const mx = 2 ** bits - 1;
-  return Math.floor(Math.fround(Math.fround(percent * 0.01) * mx) + 0.5);
+const scaleDuty = (v, top, bits) => (v <= 0 ? 0 : Math.floor((Math.min(v, top) * (2 ** bits - 1) + top / 2) / top));
+export const ioxMvDuty = (mv, bits) => scaleDuty(mv | 0, 3300, bits);
+export const ioxMvDac = (mv) => ioxMvDuty(mv, 8);
+export const ioxPctDuty = (pct, bits) => scaleDuty(pct | 0, 100, bits);
+export function ioxPwmBits(hz) {
+  let b = 13;
+  while (b > 1 && Math.floor(80000000 / 2 ** b) < hz) b--;
+  return b;
 }

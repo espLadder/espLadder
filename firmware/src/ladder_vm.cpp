@@ -110,15 +110,19 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
   if (n < 24) return LVM_E_SHORT;
   const bool isV4 = (memcmp(b, "LDR4", 4) == 0 && b[4] == 4);
   const bool isV3 = (memcmp(b, "LDR3", 4) == 0 && b[4] == 3);
-  if (!isV4 && !isV3) return LVM_E_MAGIC;
-  if (isV4 && n < 28) return LVM_E_SHORT;
+  const bool isV5 = (memcmp(b, "LDR5", 4) == 0 && b[4] == 5);  // LDR4 plus analog and pulse pins
+  if (!isV4 && !isV3 && !isV5) return LVM_E_MAGIC;
+  if ((isV4 && n < 28) || (isV5 && n < 30)) return LVM_E_SHORT;
   if (rd32(b + n - 4) != lvm_crc32(b, n - 4)) return LVM_E_CRC;
   uint16_t scanMs = rd16(b + 6), nSlots = rd16(b + 8), nIn = rd16(b + 10), nOut = rd16(b + 12);
   uint16_t nInit = rd16(b + 14), nProg = rd16(b + 16), codeLen = rd16(b + 18), nLib = rd16(b + 20), strLen = rd16(b + 22);
-  uint16_t nRetain = isV4 ? rd16(b + 24) : 0;
-  uint16_t retainPeriodS = isV4 ? rd16(b + 26) : 0;
+  uint16_t nRetain = (isV4 || isV5) ? rd16(b + 24) : 0;
+  uint16_t retainPeriodS = (isV4 || isV5) ? rd16(b + 26) : 0;
+  uint16_t nAio = isV5 ? rd16(b + 28) : 0;
+  if (nAio > LVM_MAX_AIO) return LVM_E_IO;
   if (nIn > LVM_MAX_IO || nOut > LVM_MAX_IO || nInit > LVM_MAX_INIT || nProg > LVM_MAX_PROG || nSlots > LVM_DT_SIZE || nLib > LVM_MAX_LIB || nRetain > LVM_MAX_RETAIN) return LVM_E_IO;
-  size_t q = isV4 ? 28 : 24;
+  size_t q = isV5 ? 30 : isV4 ? 28 : 24;
+  if (q + (size_t)nIn * 5 + (size_t)nOut * 4 + (size_t)nAio * 9 + (size_t)nInit * 6 + (size_t)nProg * 9 + 4 > n) return LVM_E_SIZE;
   LvmProgram* t = (LvmProgram*)calloc(1, sizeof(LvmProgram));
   if (!t) return LVM_E_MEM;
   int err = LVM_OK;
@@ -133,6 +137,12 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
   for (int i = 0; i < nOut; i++, q += 4) {
     t->out[i].slot = rd16(b + q); t->out[i].pin = b[q + 2]; t->out[i].invert = b[q + 3];
     if (t->out[i].slot >= LVM_DT_SIZE) err = LVM_E_IO;
+  }
+  for (int i = 0; i < nAio; i++, q += 9) {
+    LvmAio& a = t->aio[i];
+    a.slot = rd16(b + q); a.pin = b[q + 2]; a.kind = b[q + 3]; a.flags = b[q + 4]; a.param = rd32(b + q + 5);
+    int size = a.kind == LVM_AIO_PIN ? 3 : a.kind == LVM_AIO_POUT ? 2 : 1;
+    if (a.kind < LVM_AIO_AIN || a.kind > LVM_AIO_POUT || a.pin >= 64 || a.slot + size > LVM_DT_SIZE) err = LVM_E_IO;
   }
   for (int i = 0; i < nInit; i++, q += 6) {
     t->init[i].slot = rd16(b + q); t->init[i].value = (int32_t)rd32(b + q + 2);
@@ -180,6 +190,7 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
   t->strLen = strLen;
   t->nLib = (uint8_t)nLib;
   t->codeLen = codeLen;
+  t->nAio = (uint8_t)nAio;
   t->nIn = (uint8_t)nReal; t->nDev = (uint8_t)nDev; t->nOut = (uint8_t)nOut; t->nProg = (uint8_t)nProg; t->nInit = nInit;
   t->nSlots = nSlots;
   t->scanMs = scanMs < 1 ? 1 : (scanMs > 1000 ? 1000 : scanMs);

@@ -33,7 +33,7 @@ cp firmware/glue-example/lib_glue.* firmware/src/
 instead, which writes the glue that matches your libraries.
 
 ## First time on a board
-espLadder has no boards built in: each board is a board definition (pins, network, status LED, screen, I2C expanders,
+espLadder has no boards built in: each board is a board definition (pins, network, status LED, battery sense, I2C expanders,
 build settings). Write one with the board definition skill or take one from the shared boards.
 1. Open **Controller > Controller Properties > Board**, press **Add board** and paste the definition (or **Browse shared boards**).
 2. Connect the board by USB and pick its port in the list next to the Download button.

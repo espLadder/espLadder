@@ -25,6 +25,18 @@ export const COUNTERS = ['CTU', 'CTD'];
 export const CMP_SYM = { EQU: '=', NEQ: '<>', GRT: '>', LES: '<', GEQ: '>=', LEQ: '<=' };
 export const MATH_SYM = { ADD: '+', SUB: '-', MUL: '*', DIV: '/' };
 export const KINDS = ['input', 'output', 'memory', 'device'];
+// Kinds of an INT tag on a pin of the board itself (never an expander pin), part of espLadder like input and output:
+//  analogIn   millivolts (0 to about 3300), read every scan; scale it in the rungs with SCL
+//  analogOut  millivolts 0 to 3300; a pin without a real analog output (DAC) gets PWM with the same average voltage
+//  pulseIn    the count; Name.FREQ (REAL, Hz) and Name.WIDTH (us of the last pulse) are read only; writing the tag sets the count (MOV 0 resets it)
+//  pulseOut   duty cycle 0 to 100 %; Name.FREQ (Hz) can be read and written
+// Their settings (pulse in: edge and filter, pulse out: frequency) are in the Tag properties popup.
+export const PIN_KINDS = ['analogIn', 'analogOut', 'pulseIn', 'pulseOut'];
+export const KIND_LABEL = { analogIn: 'analog in', analogOut: 'analog out', pulseIn: 'pulse in', pulseOut: 'pulse out' };
+export const kindLabel = (k) => KIND_LABEL[k] || k;
+export const isPinKind = (k) => PIN_KINDS.includes(k);
+export const isInKind = (k) => k === 'input' || k === 'analogIn' || k === 'pulseIn';  // reads its pin
+export const PULSE_EDGES = ['rising', 'falling', 'both'];
 // Device tags: the firmware keeps these tags up to date with values about the board itself. Read only in ladder.
 // id is sent to the board as pin 200 + id (firmware/src/ladder_vm.h LVM_DEV_BASE). Keep in sync with main.cpp devValue().
 export const DEV_BASE = 200;
@@ -49,14 +61,22 @@ export const DEVICE_SOURCES = [
   { id: 17, name: 'Sparkplug B online (birth sent, session open)', type: 'BOOL' },
 ];
 export const deviceSource = (id) => DEVICE_SOURCES.find((s) => s.id === id) || null;
-export const kindsFor = (type) => (type === 'BOOL' ? KINDS : ['memory', 'device']);
+export const kindsFor = (type) => (type === 'BOOL' ? KINDS : type === 'INT' ? ['memory', 'device', ...PIN_KINDS] : ['memory', 'device']);
 export const TYPES = ['BOOL', 'INT', 'REAL', 'TIMER', 'COUNTER'];
-export const TYPE_SIZE = { BOOL: 1, INT: 1, REAL: 1, TIMER: 5, COUNTER: 7 };
-// Members of structured tags. Each member is its own slot after the tag's base slot.
+export const TYPE_SIZE = { BOOL: 1, INT: 1, REAL: 1, TIMER: 5, COUNTER: 7, PULSEIN: 3, PULSEOUT: 2 };
+// Members of structured tags. Each member is its own slot after the tag's base slot. PULSEIN and PULSEOUT are not types
+// you pick: they are the layout of an INT tag of kind pulseIn or pulseOut (tagLayout), whose bare name is the value.
 export const MEMBERS = {
   TIMER: { PRE: 0, ACC: 1, EN: 2, TT: 3, DN: 4 },
   COUNTER: { PRE: 0, ACC: 1, CU: 2, CD: 3, DN: 4, OV: 5, UN: 6 },
+  PULSEIN: { FREQ: 1, WIDTH: 2 },
+  PULSEOUT: { FREQ: 1 },
 };
+export const REAL_MEMBERS = { PULSEIN: ['FREQ'] };
+export const READONLY_MEMBERS = { PULSEIN: ['FREQ', 'WIDTH'] };
+// What a tag's slots hold: its type, or PULSEIN / PULSEOUT for the pulse kinds.
+export const tagLayout = (t) => ((t.type || 'BOOL') === 'INT' && t.kind === 'pulseIn' ? 'PULSEIN' : (t.type || 'BOOL') === 'INT' && t.kind === 'pulseOut' ? 'PULSEOUT' : t.type || 'BOOL');
+export const tagMembers = (t) => Object.keys(MEMBERS[tagLayout(t)] || {});
 export const BOOL_MEMBERS = { TIMER: ['EN', 'TT', 'DN'], COUNTER: ['CU', 'CD', 'DN', 'OV', 'UN'] };
 export const PROG_MODES = ['scan', 'timer', 'start', 'call', 'off'];
 export const PROG_MODE_NAMES = { scan: 'Every scan', timer: 'Timer based', start: 'Once at start', call: 'Called only (JSR)', off: 'Disabled' };
@@ -111,7 +131,7 @@ export function tagByName(project, name) {
 //    new tag that lands in a deleted tag's slot (a full table) is never mistaken for it.
 //  - Only when the end of the table is used up does a new tag take a hole (so a full table still works). The Online
 //    download then notices the board's slot meant something else and does a full download instead of a bumpless one.
-const slotSize = (t) => TYPE_SIZE[t.type || 'BOOL'] || 1;
+const slotSize = (t) => TYPE_SIZE[tagLayout(t)] || 1;
 export function assignSlots(project) {
   const tags = project.tags;
   const legacy = !tags.some((t) => Number.isInteger(t.slot));
@@ -123,7 +143,7 @@ export function assignSlots(project) {
   for (const t of tags) if (Number.isInteger(t.slotId)) seq = Math.max(seq, t.slotId);
   const todo = [];
   for (const t of tags) {
-    const n = slotSize(t), ty = t.type || 'BOOL';
+    const n = slotSize(t), ty = tagLayout(t);
     if (!legacy && Number.isInteger(t.slot) && t.slot >= 0 && t.slotType === ty && free(t.slot, n)) {
       take(t.slot, n); top = Math.max(top, t.slot + n);
       if (!Number.isInteger(t.slotId)) t.slotId = ++seq;
@@ -133,7 +153,7 @@ export function assignSlots(project) {
     const n = slotSize(t);
     let s = top;
     if (s + n > DT_SIZE) { for (let a = 0; a + n <= DT_SIZE; a++) if (free(a, n)) { s = a; break; } }
-    t.slot = s; t.slotType = t.type || 'BOOL'; t.slotId = ++seq;
+    t.slot = s; t.slotType = tagLayout(t); t.slotId = ++seq;
     take(s, n); top = Math.max(top, s + n);
   }
   if (project.slotTop !== top) project.slotTop = top;
@@ -158,7 +178,7 @@ export function slotUsage(project) {
 // when every slot the board has that is still used means the same thing.
 export function slotLayout(project) {
   const m = slotMap(project), out = new Array(m.total).fill('');
-  project.tags.forEach((t, i) => { const ty = t.type || 'BOOL', n = slotSize(t); for (let k = 0; k < n; k++) out[m.baseOfIndex[i] + k] = t.slotId + ':' + ty + k; });
+  project.tags.forEach((t, i) => { const ty = tagLayout(t), n = slotSize(t); for (let k = 0; k < n; k++) out[m.baseOfIndex[i] + k] = t.slotId + ':' + ty + k; });
   return out;
 }
 // May a download over the board's current layout keep the running values? Slots past the board's table are new and get
@@ -175,7 +195,7 @@ export function bumplessOver(deviceLayout, project) {
 const slotCache = new WeakMap();
 export function slotMap(project) {
   const tags = project.tags;
-  const sigOf = () => tags.map((t) => `${t.name}:${t.type || 'BOOL'}:${t.slot}:${t.slotType}:${t.slotId}`).join('|');
+  const sigOf = () => tags.map((t) => `${t.name}:${tagLayout(t)}:${t.slot}:${t.slotType}:${t.slotId}`).join('|');
   const c = slotCache.get(tags);
   if (c && c.sig === sigOf()) return c;
   assignSlots(project);
@@ -183,7 +203,7 @@ export function slotMap(project) {
   let n = 0;
   tags.forEach((t, i) => {
     baseOfIndex.push(t.slot);
-    if (!bases.has(t.name)) bases.set(t.name, { base: t.slot, idx: i, type: t.type || 'BOOL' });
+    if (!bases.has(t.name)) bases.set(t.name, { base: t.slot, idx: i, type: tagLayout(t) });
     n = Math.max(n, t.slot + slotSize(t));
   });
   const m = { sig: sigOf(), bases, baseOfIndex, total: n };
@@ -213,7 +233,7 @@ export function parseRef(project, text) {
   const name = dot < 0 ? t : t.slice(0, dot);
   const tag = tagByName(project, name);
   if (!tag) return { error: `uses unknown tag "${name}"` };
-  const type = tag.type || 'BOOL';
+  const type = tagLayout(tag);
   if (dot < 0) {
     if (type === 'TIMER' || type === 'COUNTER') return { error: `"${name}" is a ${type.toLowerCase()}, pick a member such as ${name}.ACC` };
     return { kind: 'slot', slot: slotMap(project).bases.get(name).base, float: type === 'REAL', bool: type === 'BOOL', tag, member: null };
@@ -221,7 +241,7 @@ export function parseRef(project, text) {
   const member = t.slice(dot + 1);
   const off = MEMBERS[type]?.[member];
   if (off === undefined) return { error: `"${name}" has no member "${member}"` };
-  return { kind: 'slot', slot: slotMap(project).bases.get(name).base + off, float: false, bool: BOOL_MEMBERS[type].includes(member), tag, member };
+  return { kind: 'slot', slot: slotMap(project).bases.get(name).base + off, float: (REAL_MEMBERS[type] || []).includes(member), bool: (BOOL_MEMBERS[type] || []).includes(member), tag, member };
 }
 
 // Projects hold a list of programs (files). project.rungs always means the rungs of the program being
@@ -352,7 +372,8 @@ export function emptyProject(board) {
   });
 }
 export const BOARD_EDITOR_FW = '0.2.24';  // firmware that can store and serve the editor page (POST /api/editor, GET /)
-export const EDITOR_FW = '0.3.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
+export const EDITOR_FW = '0.4.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
 export const MQTT_DEV_FW = '0.2.23';  // device sources 14 to 17 (MQTT status) need at least this firmware
 export const CORE_LOAD_FW = '0.2.18';  // device source 13 (Library core busy) needs at least this firmware
+export const AIO_FW = '0.4.0';     // analog and pulse tag kinds (LDR5 packages)
 export const RETAIN_FW = '0.2.21';   // retained tag values (NVS save/restore across power cycles)

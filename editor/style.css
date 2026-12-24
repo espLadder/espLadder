@@ -665,3 +665,7 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 /* shared registry (browse.js) */
 .regtag { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--on); color: var(--on); }
 .regtag.warn { border-color: var(--warn); color: var(--warn); }
+/* Tag properties popup */
+.tpform { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.tpform label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tpform input:not([type=checkbox]), .tpform select { flex: 0 0 60%; }

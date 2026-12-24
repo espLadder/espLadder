@@ -70,7 +70,7 @@ for (let i = 0; i < 200; i++) l6.push(rung('', E('LES', Nn(i % 24), 1000000), M(
 const levels = [['L1_Contacts', l1], ['L2_Compare', l2], ['L3_Math', l3], ['L4_Timers', l4], ['L5_Mixed', l5], ['L6_Heavy', l6]];
 
 const main = [
-  rung('Scan counter. Heartbeat on the LED. Read the scan time on the OLED or in Online mode.', N('Zero'), M('ADD', 'Scans', 1, 'Scans')),
+  rung('Scan counter. Heartbeat on the LED. Read the scan time in Online mode.', N('Zero'), M('ADD', 'Scans', 1, 'Scans')),
   rung('One second tick', N('Zero'), N('Sec.DN'), { t: 'TON', tag: 'Sec' }),
   rung('Every second: save the scan count, restart it', X('Sec.DN'), { t: 'MOV', a: 'Scans', dest: 'ScansPerSec' }),
   rung('', X('Sec.DN'), { t: 'CLR', dest: 'Scans' }),

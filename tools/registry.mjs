@@ -23,7 +23,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { checkBoard } from '../editor/js/boardcheck.js';
-import { checkManifest, BUILTIN } from '../editor/js/libs.js';
+import { checkManifest } from '../editor/js/libs.js';
 import { lintManifest, tierOf } from '../editor/js/reglint.js';
 import { versionAtLeast } from '../editor/js/requires.js';
 import { INDEX_FORMAT, KINDS, RESERVED_LIBS, MAX_ENTRY, sha256, signIndex, verifySignature } from '../helper/registry.mjs';
@@ -57,7 +57,6 @@ export function loadRegistry(dir) {
   const fnNames = new Map();
   const boardRequires = [];   // checked against the libraries once they are all read
   const libVersions = new Map();
-  for (const m of Object.values(BUILTIN)) for (const f of m.functions) fnNames.set(f.name, `built in ${m.id}`);
 
   for (const [kind, spec] of Object.entries(KINDS)) {
     const base = path.join(dir, spec.dir);
@@ -83,7 +82,7 @@ export function loadRegistry(dir) {
         boardRequires.push({ w, board: ent.name, list: (checkBoard(def).board || {}).requires || [] });
       } else {
         if (def && def.id !== ent.name) problems.push(`${w}: the library's id "${def && def.id}" must match the folder name`);
-        if (RESERVED_LIBS.includes(ent.name)) problems.push(`${w}: ${ent.name} is a built in library`);
+        if (RESERVED_LIBS.includes(ent.name)) problems.push(`${w}: ${ent.name} is part of the firmware, not a library`);
         for (const e of checkManifest(def)) problems.push(`${w}: ${e}`);
         const lint = lintManifest(def, { strict: true });
         for (const e of lint.errors) problems.push(`${w}: ${e}`);

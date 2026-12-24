@@ -10,7 +10,6 @@
 //   "ethernet": { "chip": "w5500", "cs": 16, "sck": 15, "miso": 14, "mosi": 13, "int": 12, "rst": 39 }
 //            or { "chip": "lan8720", "mdc": 23, "mdio": 18, "power": 12, "addr": 0, "clock": "gpio17_out" },
 //   "led": 2  or  { "pin": 38, "type": "rgb" },           // a status LED: a plain pin, or one RGB LED (WS2812) on a data pin
-//   "oled": { "sda": 17, "scl": 18, "rst": 21, "power": 36 },   // SSD1306 128x64 on I2C; rst and power optional (power LOW turns it on)
 //   "battery": { "pin": 1, "ratio": 4.9, "enable": 37, "enableLevel": 0 },   // battery voltage = pin millivolts x ratio
 //   "i2c": { "sda": 42, "scl": 41 },                      // the bus the expanders are on
 //   "expanders": [ { "chip": "tca9554", "address": 32, "pins": [ { "pin": 0, "caps": "o", "name": "RELAY1" } ] } ],
@@ -142,18 +141,6 @@ export function checkBoard(def) {
     } else e('"led" must be a GPIO number, or { "pin": n, "type": "rgb" } for an RGB LED, or left out');
   }
 
-  // OLED
-  let oled = null;
-  if (def.oled !== null && def.oled !== undefined) {
-    const o = def.oled;
-    if (typeof o !== 'object' || Array.isArray(o)) e('"oled" must be { sda, scl } (rst and power optional), or left out');
-    else {
-      oled = {};
-      for (const k of ['sda', 'scl']) if (!isPin(o[k])) e(`"oled.${k}" must be a GPIO number`); else oled[k] = o[k];
-      for (const k of ['rst', 'power']) if (o[k] !== undefined && o[k] !== null) { if (!isPin(o[k])) e(`"oled.${k}" must be a GPIO number`); else oled[k] = o[k]; }
-    }
-  }
-
   // battery
   let battery;
   if (def.battery !== undefined && def.battery !== null) {
@@ -176,7 +163,6 @@ export function checkBoard(def) {
       if (!bus || typeof bus !== 'object' || !isPin(bus.sda) || !isPin(bus.scl)) e('"i2c" must give the "sda" and "scl" pins of the expander bus');
       else {
         if (usable.has(bus.sda) || usable.has(bus.scl)) e('the "i2c" pins are also in "pins": take them out of "pins"');
-        if (oled && (oled.sda !== bus.sda || oled.scl !== bus.scl)) e('the OLED and the expanders must be on the same I2C pins');
         i2c = { sda: bus.sda, scl: bus.scl };
       }
       expanders = [];
@@ -222,7 +208,6 @@ export function checkBoard(def) {
     network,
     ...(ethernet ? { ethernet } : {}),
     ...(led !== undefined ? { led } : {}),
-    oled,
     ...(battery ? { battery } : {}),
     ...(i2c ? { i2c } : {}),
     ...(expanders && expanders.length ? { expanders } : {}),
@@ -271,7 +256,6 @@ function checkRequires(list, e) {
 export function boardSource(b) {
   const { pioEnv, ...rest } = b;
   const out = { ...rest, pins: (b.pins || []).filter((p) => !p.exp) };
-  if (!out.oled) delete out.oled;
   return out;
 }
 
@@ -291,9 +275,6 @@ export function boardHeader(b) {
     if (x.chip === 'w5500') { d('ETH_W5500', 1); d('ETH_CS', x.cs); d('ETH_SCK', x.sck); d('ETH_MISO', x.miso); d('ETH_MOSI', x.mosi); d('ETH_INT', x.int ?? -1); d('ETH_RST', x.rst ?? -1); }
     else { d('ETH_LAN8720', 1); d('ETH_MDC', x.mdc); d('ETH_MDIO', x.mdio); d('ETH_POWER', x.power ?? -1); d('ETH_ADDR', x.addr ?? 0); d('ETH_CLK', ETH_CLOCK_DEF[x.clock]); }
   }
-  const o = b.oled;
-  d('BOARD_HAS_OLED', o ? 1 : 0);
-  if (o) { d('OLED_SDA', o.sda); d('OLED_SCL', o.scl); d('OLED_RST', o.rst ?? 'U8X8_PIN_NONE'); if (o.power !== undefined) d('OLED_POWER_PIN', o.power); }
   if (Number.isInteger(b.led)) d('LED_PIN', b.led);
   else if (b.led && b.led.type === 'rgb') d('STATUS_RGB_PIN', b.led.pin);
   if (b.battery) {
@@ -312,10 +293,9 @@ export function boardHeader(b) {
 
 // The platformio.ini section between BOARD-BEGIN and BOARD-END
 export function boardIni(b) {
-  const oledDep = b.oled ? `lib_deps =\n    \${env.lib_deps}\n    olikraus/U8g2@^2.35.0\n` : '';
   return `[env:${b.pioEnv || b.id}]
 ${b.pio.platform ? `platform = ${b.pio.platform}\n` : ''}board = ${b.pio.board}
-${b.pio.extra.map((x) => x + '\n').join('')}${oledDep}build_flags =
+${b.pio.extra.map((x) => x + '\n').join('')}build_flags =
     \${env.build_flags}
 ${b.pio.flags.map((f) => `    ${f}\n`).join('')}`;
 }

@@ -53,7 +53,7 @@ export const START = [
     paras: [
       'There are three different kinds of change, and only one of them needs a firmware build.',
       'A program change, which is anything you do on a rung, is a Download and takes seconds. Adding a new library for the first time needs a firmware build and flash once, and Download does it for you (over USB or WiFi) after asking. After that, rung edits are plain downloads again. A firmware update by hand is in Controller Properties, Firmware.',
-      'Libraries are added in Library Manager with Add library: one list of what espLadder\'s firmware has built in (the screen, pulse input, analog input and PWM or DAC output), the libraries saved on this computer and the shared ones. For any other Arduino or PlatformIO library, choose Add your own and paste a library definition your AI wrote with the library definition skill. A board definition can name libraries the board needs; they are added by themselves when you pick the board, marked needed by this board.',
+      'Analog inputs and outputs and pulse counting are not libraries: give an INT tag the kind analog in, analog out, pulse in or pulse out in Controller Tags. Libraries (a screen, a sensor) are added in Library Manager with Add library: one list of the libraries in this project, the ones saved on this computer and the shared ones. For any other Arduino or PlatformIO library, choose Add your own and paste a library definition your AI wrote with the library definition skill. A board definition can name libraries the board needs; they are added by themselves when you pick the board, marked needed by this board.',
     ] },
   { id: 'gs-save', title: 'Saving your work',
     paras: [

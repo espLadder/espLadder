@@ -1,4 +1,4 @@
-// espLadder runtime. Core 1: scan task. Core 0: web server. OLED status in loop().
+// espLadder runtime. Core 1: scan task. Core 0: web server.
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
@@ -17,17 +17,15 @@
 #include <Wire.h>
 #endif
 #include "expander_core.h"
-#if BOARD_HAS_OLED
-#include <U8g2lib.h>
-#endif
 #include "ladder_vm.h"
+#include "ioext.h"
 #include "mqtt.h"
 #include "trend_core.h"
 #include "load_core.h"
 #include "embedded_program.h"  // empty unless the editor exported a project or built a binary
 #include "lib_glue.h"  // generated: which libraries this firmware contains (LIB_JSON)
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 #define PROGRAM_PATH "/program.ldr"
 #define FORCE_PATH "/forces.txt"
 #define PROJECT_PATH "/project.bin"  // the editor's project file, see "stored project" below
@@ -104,11 +102,6 @@ static void saveRetain() {  // call from loop(); copies values under lock, write
   for (int i = 0; i < n; i++) { char key[8]; itoa(slots[i], key, 10); rp.putInt(key, vals[i]); }
   rp.end();
 }
-
-// not static: the generated library glue draws on it when a program uses the OLED library
-#if BOARD_HAS_OLED
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
-#endif
 
 // ---------- helpers ----------
 static int hexVal(char c) {
@@ -198,6 +191,7 @@ static void ioModes() {  // the program's pins, then the expanders get their dir
 static void outputsOff() {
   for (int i = 0; i < prog.nOut; i++) ioWrite(prog.out[i].pin, prog.out[i].invert ? 1 : 0);
   ioFlushExpanders();
+  aio_off(&prog);
 }
 static void applyIo() {
   ioModes();
@@ -209,8 +203,6 @@ static void applyIo() {
 }
 
 // ---------- program load/save ----------
-static char statusLine[40] = "";
-const char* lib_status_line() { return statusLine; }  // used by OLED_STATUS
 
 static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep = false) {
   LvmProgram np;
@@ -228,6 +220,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
       }
       ioFlushExpanders();
     } else outputsOff();
+    aio_end();  // analog and pulse pins of the old program: interrupts and PWM released
     lvm_free(&prog); progValid = false;
   }
   int le = lvm_libs_attach(&np);  // creates the library objects, refuses a library this firmware lacks or that differs
@@ -246,6 +239,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
     applyIo();
     scanCount = 0; scanMaxUs = 0; scanAvgUs = 0; overrunCount = 0; overrunNow = false;
   }
+  aio_begin(&prog, dt);  // after the data table is set: a kept pulse count carries on
   progCrc = lvm_crc32(buf, len - 4);
   applyForcesNow();  // a download must not leave a forced slot showing the program's value
   xSemaphoreGive(progLock);
@@ -403,6 +397,7 @@ static void ladderTask(void*) {
         int v = ioRead(prog.in[i].pin);
         dt[prog.in[i].slot] = (prog.in[i].invert ? !v : v) ? 1 : 0;
       }
+      aio_read(&prog, dt);
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced inputs reach the program
       lvm_scan(&prog, dt, &rt, elapsed);
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced outputs reach the pins
@@ -411,6 +406,7 @@ static void ladderTask(void*) {
         ioWrite(prog.out[i].pin, (prog.out[i].invert ? !v : v) ? 1 : 0);
       }
       ioFlushExpanders();
+      aio_write(&prog, dt);
       trend.sample(dt, micros());
       uint32_t us = micros() - t0;
       bool over = us > (uint32_t)prog.scanMs * 1000u;
@@ -437,7 +433,7 @@ static void ladderTask(void*) {
     uint32_t ms = progValid ? prog.scanMs : 10;
     if (overran) {
       // The scan took longer than its period, so vTaskDelayUntil would not sleep at all and this higher priority task
-      // would starve loop() (OLED, MQTT) and the net task. Give way for one tick and restart the schedule from now.
+      // would starve loop() (MQTT, USB) and the net task. Give way for one tick and restart the schedule from now.
       vTaskDelay(1);
       last = xTaskGetTickCount();
     } else vTaskDelayUntil(&last, pdMS_TO_TICKS(ms));
@@ -914,6 +910,7 @@ static void handleSet() {
   xSemaphoreTake(progLock, portMAX_DELAY);
   for (int i = 0; i < prog.nIn; i++) if (prog.in[i].slot == slot) refused = true;
   for (int i = 0; i < prog.nDev; i++) if (prog.dev[i].slot == slot) refused = true;
+  if (aio_read_only(&prog, (int)slot)) refused = true;
   if (!refused) dt[slot] = (int32_t)v;
   xSemaphoreGive(progLock);
   if (refused) { sendJson(400, "{\"ok\":false,\"err\":\"input or device slot\"}"); return; }
@@ -1270,44 +1267,6 @@ static void netTask(void*) {
   }
 }
 
-// ---------- display ----------
-#if BOARD_HAS_OLED
-static void drawLines(const char* a, const char* b, const char* c, const char* d, const char* e) {
-  u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(0, 10, a); u8g2.drawStr(0, 22, b); u8g2.drawStr(0, 34, c); u8g2.drawStr(0, 46, d); u8g2.drawStr(0, 58, e);
-  u8g2.sendBuffer();
-}
-#else
-static void drawLines(const char*, const char*, const char*, const char*, const char*) {}
-#endif
-static bool progUsesOled() {
-  if (!progValid) return false;
-  for (int i = 0; i < prog.nLib; i++) if (strcmp(prog.lib[i].name, "oled") == 0) return true;
-  return false;
-}
-static void drawStatus() {
-  // FORCED is shown next to the run state, like a controller front panel, so nobody misses a force in the field.
-  const char* fstr = (forcesOn && nForces) ? " FORCED" : "";
-  snprintf(statusLine, sizeof statusLine, "%s %s%s", ipString().c_str(), !progValid ? "NOPROG" : running ? "RUN" : "STOP", fstr);
-  if (progUsesOled()) return;  // the program draws the screen itself
-  char l1[32], l2[32], l3[32], l4[32], l5[32];
-  snprintf(l1, sizeof l1, "espLadder %s%s", FW_VERSION, apMode ? " AP" : "");
-  snprintf(l2, sizeof l2, "%s", ipString().c_str());
-  if (fstr[0]) snprintf(l3, sizeof l3, "%s FORCED %d", !progValid ? "NOPROG" : running ? "RUN" : "STOP", nForces);
-  else snprintf(l3, sizeof l3, "%s %luus (max %lu)", !progValid ? "NOPROG" : running ? "RUN" : "STOP", (unsigned long)scanUs, (unsigned long)scanMaxUs);
-  // First 16 mapped inputs and outputs, in tag order
-  char in[17], out[17];
-  for (int i = 0; i < 16; i++) {
-    in[i] = i < prog.nIn ? (dt[prog.in[i].slot] ? '#' : '.') : ' ';
-    out[i] = i < prog.nOut ? (dt[prog.out[i].slot] ? '#' : '.') : ' ';
-  }
-  in[16] = out[16] = 0;
-  snprintf(l4, sizeof l4, "I %s", in);
-  snprintf(l5, sizeof l5, "O %s", out);
-  drawLines(l1, l2, l3, l4, l5);
-}
-
 // ---------- network ----------
 // The board definition says which network the board has ("network": wifi, ethernet, both, or none). With none, the
 // board is reached over USB only: no web server, no MQTT. Nothing is guessed from the chip.
@@ -1338,7 +1297,6 @@ static void startEthernet() {
 #endif
 #endif
   ETH.setHostname(hostName.c_str());
-  drawLines("espLadder", "Connecting Ethernet...", "", "", "");
   uint32_t t = millis();
   while (!ethUp && millis() - t < 6000) delay(100);
 }
@@ -1404,7 +1362,6 @@ static void startNetwork() {
     }
   }
   if (tryJoin) {
-    drawLines("espLadder", "Connecting WiFi...", ssid.c_str(), "", "");
     WiFi.begin(ssid.c_str(), pass.c_str());
     uint32_t t = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) delay(250);
@@ -1446,6 +1403,7 @@ static void statusLed() {
   if (millis() - last < 100) return;
   last = millis();
   if (progValid) for (int i = 0; i < prog.nOut; i++) if (prog.out[i].pin == pin) { lastKey = -1; return; }
+  if (progValid && aio_uses_pin(&prog, pin)) { lastKey = -1; return; }
   bool blink = (millis() / 500) & 1;
   int key = !progValid ? 0 : running ? ((forcesOn && nForces) ? 3 : 1) : (blink ? 2 : 4);
   if (key == lastKey) return;
@@ -1468,18 +1426,9 @@ static void statusLed() {}
 
 void setup() {
   Serial.begin(115200);
-#if BOARD_HAS_OLED
-#ifdef OLED_POWER_PIN
-  pinMode(OLED_POWER_PIN, OUTPUT);
-  digitalWrite(OLED_POWER_PIN, LOW);  // power the OLED
-  delay(50);
-#endif
-  u8g2.begin();
-#endif
 #if BOARD_EXP_COUNT
   expSetup();  // before the stored program loads: its pins may be on the expanders
 #endif
-  drawLines("espLadder", "Starting...", "", "", "");
   progLock = xSemaphoreCreateMutex();
   memset(&prog, 0, sizeof(prog));
   LittleFS.begin(true);
@@ -1555,8 +1504,6 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t lastDraw = 0;
-  if (millis() - lastDraw > 250) { lastDraw = millis(); drawStatus(); }
   if (netUp) mqtt_loop();
   serialPoll();
   statusLed();

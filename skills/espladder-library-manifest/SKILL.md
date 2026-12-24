@@ -49,7 +49,7 @@ Optional `off` (statements, same `{obj}` rules, no arguments in scope): what to 
 - Heavy libraries cost flash. The board's app slot is limited (espLadder itself is about 900 KB, a 4 MB board on the default partition scheme has about 400 KB left). Say roughly what the library adds when it is more than a few KB (display libraries with fonts, TLS, JSON parsers).
 - Prefer fewer, useful instructions over a copy of the whole API. Skip setup and low level calls that `init` or settings already cover. Group related reads. Typical sensor: 2 to 6 instructions.
 - Settings: pins, addresses, counts, models. Label each in plain words with the allowed values.
-- id is lowercase and short, unique, not one of the built ins (oled, mqtt, pulse, ain, aout).
+- id is lowercase and short, unique, and not `mqtt` (the firmware has that itself). espLadder has no built-in libraries: a screen, a sensor or a chip is always a library like this one. Analog in, analog out, pulse in and pulse out on a pin of the board are tag kinds, not libraries; do not make a library for them.
 
 ## Checks before you answer
 Run through this list. If you can run node, validate by loading the app's `checkManifest` from `editor/js/libs.js` when the repo is available; otherwise check by hand:

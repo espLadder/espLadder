@@ -1,4 +1,4 @@
-import { flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, DEVICE_SOURCES, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW } from './model.js';
+import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, DEVICE_SOURCES, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, AIO_FW } from './model.js';
 import { compileProject } from './compiler.js';
 import { parsePackage, crc32 } from './package.js';
 import { scan, createRuntime, initTable, applyForces } from './vm.js';
@@ -15,9 +15,8 @@ import { unmetRequires, planRequires, requiredSettings } from './requires.js';
 import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libPreview, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave } from './helper.js';
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
-import { PulseSim, ioxScale } from './ioext.js';
 import { SKILLS } from './skilltext.js';
-import { OLED_MANIFEST, PULSE_MANIFEST, AIN_MANIFEST, AOUT_MANIFEST, BUILTIN, getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet } from './libs.js';
+import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet } from './libs.js';
 import { generateGlue } from './libgen.js';
 import { libFilesSummary } from './libfiles.js';
 import { updateInfo, updateCheck, updateApply, setAutoCheck, setUpdateSource, updateMenuLabel, MANUAL as UPD_MANUAL } from './update.js';
@@ -73,7 +72,7 @@ function allBoards() {
   return out;
 }
 // What the editor works with before a board is picked: no pins, nothing to build or download to.
-const NO_BOARD = Object.freeze({ id: '', name: 'No board yet', none: true, chip: '', network: [], oled: null, pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } });
+const NO_BOARD = Object.freeze({ id: '', name: 'No board yet', none: true, chip: '', network: [], pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } });
 const board = () => (project.board && allBoards().find((b) => b.id === project.board)) || NO_BOARD;
 
 // ---------- dialogs: one set of manners for every popup ----------
@@ -1655,10 +1654,11 @@ function setTagPin(tg, v) {
   const p = tg.pin === null ? null : board().pins.find((x) => x.pin === tg.pin);
   if (!p) return;
   if (p.invert !== undefined || p.pull !== undefined || p.exp) tg.invert = !!p.invert;
-  if (tg.kind === 'input') tg.pull = p.pull || (p.exp ? 'none' : tg.pull);
+  if (tg.kind === 'input' || tg.kind === 'pulseIn') tg.pull = p.pull || (p.exp ? 'none' : tg.pull);
 }
+// Pins a tag of this kind can use. Analog and pulse kinds need a GPIO of the board itself, never an expander pin.
 function pinOptions(cur, kind, self) {
-  const pins = board().pins.filter((p) => (kind === 'input' ? p.caps !== 'o' : p.caps !== 'i'));
+  const pins = board().pins.filter((p) => (isInKind(kind) ? p.caps !== 'o' : p.caps !== 'i') && !(isPinKind(kind) && p.exp));
   const usedBy = (n) => project.tags.find((t) => t !== self && t.kind !== 'memory' && t.pin !== null && t.pin !== '' && +t.pin === n);
   return `<option value="">no pin (virtual)</option>` + pins.map((p) => {
     const u = usedBy(p.pin);
@@ -1902,7 +1902,7 @@ function gsugClose() { document.getElementById('dlgsug')?.remove(); gsug.inp = n
 function gsugSource(inp) {
   const k = inp.dataset.sug;
   if (k === 'tag') return { all: project.tags.map((t) => ({ v: t.name, k: t.type || 'BOOL' })), needMatch: false };
-  if (k === 'op') return { all: project.tags.flatMap((t) => [{ v: t.name, k: t.type || 'BOOL' }, ...Object.keys(MEMBERS[t.type] || {}).map((m) => ({ v: `${t.name}.${m}`, k: `${(t.type || '').toLowerCase()} member` }))]), needMatch: true };
+  if (k === 'op') return { all: project.tags.flatMap((t) => [{ v: t.name, k: t.type || 'BOOL' }, ...tagMembers(t).map((m) => ({ v: `${t.name}.${m}`, k: `${isPinKind(t.kind) ? kindLabel(t.kind) : (t.type || '').toLowerCase()} member` }))]), needMatch: true };
   try { return { all: JSON.parse(inp.dataset.sugList || '[]'), needMatch: false }; } catch { return { all: [], needMatch: false }; }
 }
 function gsugDraw(inp, typed) {
@@ -1964,7 +1964,7 @@ document.addEventListener('keydown', (e) => {
 }, true);
 function syncLists() {
   $('#taglist').innerHTML = project.tags.map((t) => `<option value="${esc(t.name)}">${esc(t.type || 'BOOL')}</option>`).join('');
-  $('#oplist').innerHTML = project.tags.flatMap((t) => [`<option value="${esc(t.name)}">${esc(t.type || 'BOOL')}</option>`, ...Object.keys(MEMBERS[t.type] || {}).map((m) => `<option value="${esc(t.name)}.${m}">${esc((t.type || '').toLowerCase())} member</option>`)]).join('');
+  $('#oplist').innerHTML = project.tags.flatMap((t) => [`<option value="${esc(t.name)}">${esc(t.type || 'BOOL')}</option>`, ...tagMembers(t).map((m) => `<option value="${esc(t.name)}.${m}">${esc(isPinKind(t.kind) ? kindLabel(t.kind) : (t.type || '').toLowerCase())} member</option>`)]).join('');
 }
 
 // View-only sort: the tag order in the project (and its data table slots) never changes.
@@ -1972,7 +1972,7 @@ let tagSort = { f: '', dir: 1 };
 const SORT_COLS = [['name', 'Name'], ['type', 'Data type'], ['kind', 'Kind'], ['pin', 'Pin'], ['pull', 'Pull'], ['invert', 'Invert'], ['preset', 'Preset / start'], ['desc', 'Description'], ['mqtt', 'MQTT'], ['retain', 'Retain']];
 function tagKey(t, f) {
   if (f === 'type') return t.type || 'BOOL';
-  if (f === 'kind') return (t.type || 'BOOL') === 'BOOL' ? t.kind || '' : '';
+  if (f === 'kind') return ['BOOL', 'INT'].includes(t.type || 'BOOL') ? kindLabel(t.kind || '') : '';
   if (f === 'pin') return t.pin === null || t.pin === undefined ? Infinity : +t.pin;
   if (f === 'invert') return t.invert ? 0 : 1;
   if (f === 'preset') return +(t.preset ?? t.init ?? 0);
@@ -2023,16 +2023,17 @@ function drawTags() {
     const ty = t.type || 'BOOL';
     const bool = ty === 'BOOL';
     const dev = t.kind === 'device';
-    const phys = bool && t.kind !== 'memory' && !dev;
-    const preset = dev ? '' : ty === 'TIMER' || ty === 'COUNTER' ? `<input data-f="preset" type="number" value="${t.preset ?? 0}" class="numin" title="${ty === 'TIMER' ? 'Preset in milliseconds' : 'Preset count'}">`
+    const pk = ty === 'INT' && isPinKind(t.kind);
+    const phys = (bool && t.kind !== 'memory' && !dev) || pk;
+    const preset = dev || (pk && isInKind(t.kind)) ? '' : ty === 'TIMER' || ty === 'COUNTER' ? `<input data-f="preset" type="number" value="${t.preset ?? 0}" class="numin" title="${ty === 'TIMER' ? 'Preset in milliseconds' : 'Preset count'}">`
       : ty === 'INT' || ty === 'REAL' ? `<input data-f="init" type="number" step="any" value="${t.init ?? 0}" class="numin" title="Value at start">` : '';
     return `<tr data-ti="${i}">
       <td><input data-f="name" value="${esc(t.name)}" spellcheck="false"></td>
       <td><select data-f="type">${TYPES.map((k) => `<option ${ty === k ? 'selected' : ''}>${k}</option>`).join('')}</select></td>
-      <td><select data-f="kind" ${['BOOL', 'INT', 'REAL'].includes(ty) ? '' : 'disabled'}>${kindsFor(ty).map((k) => `<option ${t.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select></td>
+      <td><select data-f="kind" ${['BOOL', 'INT', 'REAL'].includes(ty) ? '' : 'disabled'}>${kindsFor(ty).map((k) => `<option value="${k}" ${t.kind === k ? 'selected' : ''}>${kindLabel(k)}</option>`).join('')}</select></td>
       <td>${dev ? `<select data-f="src" title="The board keeps this tag up to date. Read only in ladder.">${DEVICE_SOURCES.filter((s) => s.type === ty).map((s) => `<option value="${s.id}" ${t.src === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : `<select data-f="pin" ${phys ? '' : 'disabled'}>${phys ? pinOptions(t.pin, t.kind, t) : '<option>internal</option>'}</select>`}</td>
-      <td><select data-f="pull" ${t.kind === 'input' && bool ? '' : 'disabled'}>${['none', 'up', 'down'].map((x) => `<option ${t.pull === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
-      <td class="c"><input type="checkbox" data-f="invert" ${t.invert ? 'checked' : ''} ${phys ? '' : 'disabled'}></td>
+      <td><select data-f="pull" ${(t.kind === 'input' && bool) || (pk && t.kind === 'pulseIn') ? '' : 'disabled'}>${['none', 'up', 'down'].map((x) => `<option ${t.pull === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
+      <td class="c"><input type="checkbox" data-f="invert" ${t.invert ? 'checked' : ''} ${phys && !(pk && t.kind.startsWith('analog')) ? '' : 'disabled'}></td>
       <td>${preset}</td>
       <td><input data-f="desc" value="${esc(t.desc)}" placeholder="Description"></td>
       <td><div class="mqttcell"><select data-f="mqtt" ${['BOOL', 'INT', 'REAL'].includes(ty) ? '' : 'disabled'} title="Publish this tag to MQTT, accept writes from MQTT, or both">${MQTT_MODES.map(([v, l]) => `<option value="${v}" ${(t.mqtt || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${t.mqtt ? `<input data-f="topic" value="${esc(t.topic || '')}" placeholder="${esc(t.name)}" title="Name of this tag on MQTT. Plain topics: relative to the base topic, subscribe listens on {topic}/set. {base}, {name} (program name) and {client} (client id) can be typed anywhere in it. Sparkplug B: this is the metric name (slashes make folders)." spellcheck="false">` : ''}</div></td>
@@ -2042,7 +2043,7 @@ function drawTags() {
   }).join('');
   $('#tab-tags').innerHTML = `
     ${slotMeterHtml()}
-    <details class="taghelp"><summary>What do the types mean?</summary><p class="muted small">A <b>BOOL</b> tag is a bit: <b>input</b> reads a pin, <b>output</b> drives a pin, <b>memory</b> is internal (leave the pin empty for a virtual one). <b>INT</b> and <b>REAL</b> hold numbers, a <b>TIMER</b> has PRE, ACC, EN, TT and DN, a <b>COUNTER</b> has PRE, ACC, CU, CD, DN, OV and UN (use them as Name.ACC, Name.DN). Invert flips a pin's logic (use it for a button that pulls the pin to ground). A tag of kind <b>device</b> (BOOL, INT or REAL) is kept up to date by the board with something about itself, chosen in the Pin column: scan time (last, longest, average), scan overrun, free memory, uptime, WiFi signal, restart reason, chip temperature or battery voltage. Ladder can read them like any tag but cannot write them. They need firmware 0.2.4 and show 0 in Simulate.</p></details>
+    <details class="taghelp"><summary>What do the types mean?</summary><p class="muted small">A <b>BOOL</b> tag is a bit: <b>input</b> reads a pin, <b>output</b> drives a pin, <b>memory</b> is internal (leave the pin empty for a virtual one). <b>INT</b> and <b>REAL</b> hold numbers, a <b>TIMER</b> has PRE, ACC, EN, TT and DN, a <b>COUNTER</b> has PRE, ACC, CU, CD, DN, OV and UN (use them as Name.ACC, Name.DN). Invert flips a pin's logic (use it for a button that pulls the pin to ground). A tag of kind <b>device</b> (BOOL, INT or REAL) is kept up to date by the board with something about itself, chosen in the Pin column: scan time (last, longest, average), scan overrun, free memory, uptime, WiFi signal, restart reason, chip temperature or battery voltage. Ladder can read them like any tag but cannot write them. They need firmware 0.2.4 and show 0 in Simulate.</p><p class="muted small">An <b>INT</b> tag can also sit on a pin of the board itself: <b>analog in</b> holds the pin's voltage in millivolts (0 to about 3300), <b>analog out</b> sets a voltage in millivolts (a pin without a real analog output gets PWM with the same average), <b>pulse in</b> counts pulses (Name.FREQ is the frequency in Hz, Name.WIDTH the last pulse in microseconds, and writing the tag sets the count, so MOV 0 resets it) and <b>pulse out</b> puts out pulses with the tag as the duty cycle, 0 to 100 % (Name.FREQ is the frequency). Scale them in the rungs with SCL. Edge, filter and frequency are under Tag properties in the row's ⋯ menu. In Simulate there is no signal: type a value in the Value column.</p></details>
     <div class="tablewrap"><table class="tagtable"><thead><tr>${th}<th title="While simulating or online, type a value here to force the tag to it">Value</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <button class="addrow" data-act="addtag">+ Add row</button>`;
   syncLists();
@@ -2102,8 +2103,10 @@ function onTagsChange(e) {
     t.kind = e.target.value;
     if (t.kind === 'device') { t.pin = null; t.pull = 'none'; t.invert = false; if (deviceSource(t.src)?.type !== t.type) t.src = DEVICE_SOURCES.find((s) => s.type === (t.type || 'BOOL'))?.id; }
     else delete t.src;
-    if (t.kind === 'memory') { t.pin = null; t.pull = 'none'; t.invert = false; }
+    if (t.kind === 'memory' || isPinKind(t.kind)) { t.pin = null; t.pull = 'none'; t.invert = false; }
     else if (t.kind === 'input' && t.pull === 'none' && t.pin === null) t.pull = 'up';
+    if (t.kind !== 'pulseIn') { delete t.edge; delete t.filterUs; }
+    if (t.kind !== 'pulseOut') delete t.freq;
   } else if (f === 'pin') t.pin = e.target.value === '' ? null : +e.target.value;
   else if (f === 'invert') t.invert = e.target.checked;
   else if (f === 'retain') t.retain = e.target.checked;
@@ -2145,6 +2148,7 @@ function onTagsClick(e) {
     const i = +t.dataset.ti, tg = project.tags[i];
     const struct = ['TIMER', 'COUNTER'].includes(tg.type);
     return menuUnder(t, [
+      { label: 'Tag properties...', fn: () => openTagProps(tg) },
       { label: 'Cross reference...', fn: () => goXref(tg.name) },
       { sep: true },
       { label: struct ? 'Force a member...' : forceOf(project, tg.name) ? 'Change the force...' : 'Force...', fn: () => (struct ? forceMemberMenu(tg.name, e.clientX, e.clientY) : forcePrompt(tg.name, e.clientX, e.clientY)), disabled: tg.kind === 'device' },
@@ -2164,6 +2168,41 @@ function onTagsClick(e) {
   } else if (t.dataset.act === 'unforce' && mode !== 'edit') {
     doUnforce(t.dataset.ref, { inPlace: true });
   }
+}
+
+// Tag properties: settings a tag has beyond the table's columns (pulse in: edge and filter; pulse out: frequency),
+// plus its description. Opened from the row's ⋯ menu; the place more tag settings can go later.
+function openTagProps(tg) {
+  const m = $('#fwModal'), ty = tg.type || 'BOOL', k = ty === 'INT' && isPinKind(tg.kind) ? tg.kind : '';
+  const about = {
+    analogIn: 'Holds the pin\'s voltage in millivolts (0 to about 3300), read every scan. Scale it in the rungs with SCL.',
+    analogOut: 'Sets the pin\'s voltage in millivolts (0 to 3300). A pin without a real analog output gets PWM with the same average voltage.',
+    pulseIn: `Holds the number of pulses. ${tg.name}.FREQ is the frequency in Hz and ${tg.name}.WIDTH the last pulse in microseconds (both read only). Writing the tag sets the count: MOV 0 resets it.`,
+    pulseOut: `The tag is the duty cycle, 0 to 100 %. ${tg.name}.FREQ is the frequency in Hz; the program can change it while running.`,
+  }[k] || '';
+  const fields = k === 'pulseIn' ? `<label>Count on <select id="tpEdge">${PULSE_EDGES.map((x) => `<option value="${x}" ${(tg.edge || 'rising') === x ? 'selected' : ''}>${x === 'both' ? 'both edges' : x + ' edge'}</option>`).join('')}</select></label>
+      <label>Noise filter (us) <input id="tpFilter" type="number" min="0" max="1000000" value="${tg.filterUs ?? 0}" title="Edges closer together than this are ignored (contact bounce). 0 = off"></label>`
+    : k === 'pulseOut' ? `<label>Frequency at start (Hz) <input id="tpFreq" type="number" min="1" max="40000000" value="${tg.freq ?? 1000}"></label>` : '';
+  m.innerHTML = `<div class="dlbox" style="max-width:520px"><h3>Tag properties: ${esc(tg.name)}</h3>
+    <p class="muted small">${esc(ty)}${ty === 'BOOL' || k ? ', ' + esc(kindLabel(tg.kind)) : ''}${tg.pin !== null && tg.pin !== undefined && tg.pin !== '' ? ' on ' + esc(pinLabel(board(), +tg.pin)) : ''}</p>
+    ${about ? `<p class="small">${esc(about)}</p>` : ''}
+    <div class="tpform">${fields}<label>Description <input id="tpDesc" value="${esc(tg.desc || '')}" spellcheck="false"></label></div>
+    <div class="row"><button class="primary" id="tpOk" ${ed() ? '' : 'disabled'}>OK</button><button id="tpCancel">Cancel</button></div></div>`;
+  m.classList.remove('hidden');
+  const close = () => { m.classList.add('hidden'); m.innerHTML = ''; m.onmousedown = null; document.removeEventListener('keydown', key, true); };
+  const ok = () => {
+    if (!ed()) return close();
+    snap();
+    tg.desc = $('#tpDesc').value;
+    if (k === 'pulseIn') { tg.edge = $('#tpEdge').value; tg.filterUs = Math.max(0, Math.trunc(+$('#tpFilter').value) || 0); }
+    if (k === 'pulseOut') tg.freq = Math.max(1, Math.trunc(+$('#tpFreq').value) || 1000);
+    close(); changed();
+  };
+  const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } else if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ok(); } };
+  document.addEventListener('keydown', key, true);
+  m.onmousedown = (e) => { if (e.target === m) close(); };
+  $('#tpOk').onclick = ok; $('#tpCancel').onclick = close;
+  (m.querySelector('select, input') || $('#tpDesc')).focus();
 }
 
 // ---------- device and firmware tab ----------
@@ -2598,7 +2637,7 @@ async function checkDevice() {
     if (boardRoute() === 'wifi') setDevState(i);
   } catch {
     if (boardRoute() === 'wifi') setDevState(null);
-    devInfoText = `Could not reach ${host}. Check power, that this computer is on the same network, or try the IP shown on the OLED.`;
+    devInfoText = `Could not reach ${host}. Check power, that this computer is on the same network, or connect it with USB and look in Controller Properties.`;
   }
   const el = $('#devinfo');
   if (el) el.textContent = devInfoText;
@@ -2745,6 +2784,8 @@ async function pushProgramUsb(port) {
   setTimeout(pollUsbState, 1500);
   return true;
 }
+// A program with an analog or pulse tag on a pin is an LDR5 package, which only firmware AIO_FW and newer reads.
+const usesAio = () => !!(compileResult.ok && compileResult.stats && compileResult.stats.aios);
 // Device tags are filled in by firmware 0.2.4 and newer; older firmware leaves them at 0.
 async function warnDevTags(host) {
   if (!project.tags.some((t) => t.kind === 'device')) return;
@@ -3108,6 +3149,10 @@ async function downloadNow() {
   }
   { const rt = topRoute(); if (!usb && rt.startsWith('aota:')) { if (!(await installViaAota(rt.slice(5)))) return; } }
   if (!usb && !(await ensureLibFirmware())) return;
+  if (!usb && usesAio()) {
+    let fw = null; try { fw = (await dev.getInfo(project.deviceHost)).fw; } catch { fw = null; }
+    if (fw && verNum(fw) < verNum(AIO_FW)) return fail(`This program has analog or pulse tags. They need espLadder ${AIO_FW} or newer, and the board runs ${fw}. Update the firmware first.`, { label: 'Open the Firmware card', run: () => openSection('Firmware (build and flash)') });
+  }
   if (!dlSkipped() && !(await confirmDownload(usb))) return;
   busyShow(usb ? 'Sending the program over USB' : mode === 'live' ? 'Loading your changes into the running board' : 'Sending the program to the board');
   try {
@@ -3194,8 +3239,17 @@ async function usbPrepare(port) {
     if (!back) return null;
     port = back.port; r = { ok: true, info: back.info };
   }
-  const info = r.info;
+  let info = r.info;
   setDevState(info);
+  // 1b. analog and pulse tags need firmware that has them
+  if (usesAio() && verNum(info.fw) < verNum(AIO_FW)) {
+    const msg = `This program has analog or pulse tags. They need espLadder ${AIO_FW} or newer, and the board runs ${info.fw}.`;
+    const yes = await askDialog({ title: 'Update espLadder on this board?', wide: true, ok: 'Update it', text: `${msg}\n\nDownload can build espLadder ${AIO_FW} for ${b.name} and upload it over USB now, with this project's libraries. The program on the board is kept.` });
+    if (!yes) { fail(msg, { label: 'Update it', run: () => download() }); return null; }
+    const back = await usbInstallFirmware(`Updating espLadder on ${b.name} over USB...`);
+    if (!back) return null;
+    port = back.port; info = back.info;
+  }
   if (info.board && info.board !== b.id) cons('warn', `The board on USB was built as "${info.board}", and this project uses "${b.id}". If the pins differ, install espLadder for this board (Controller Properties, Firmware, Build and upload).`);
   // 2. the WiFi login, only when the board definition lists WiFi
   const key = topRoute() || 'auto';
@@ -3567,7 +3621,6 @@ function addManifest(m, settings, opt = {}) {
   const bad = checkManifest(m);
   if (bad.length) throw new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : ''));
   m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || [];
-  if (BUILTIN[m.id]) throw new Error('That id is built in');
   addInstance(m, settings, opt);
   keepOnThisComputer(m);
   return m;
@@ -3607,15 +3660,12 @@ async function offerRequires(b) {
   requiresBusy = true;
   try {
     let reg = null, saved = [];
-    if (unmet.some((r) => !BUILTIN[r.id])) {
-      helper = helper || await helperEnv();
-      if (helper && helper.ver >= 12) { try { saved = await libStoreList(); } catch { saved = []; } }
-      if (helper) { try { const r = await registryList(); reg = { list: r.entries.filter((e) => e.kind === 'library'), revoked: (r.revoked || []).filter((x) => x.kind === 'library') }; } catch { reg = null; } }
-    }
+    helper = helper || await helperEnv();
+    if (helper && helper.ver >= 12) { try { saved = await libStoreList(); } catch { saved = []; } }
+    if (helper) { try { const r = await registryList(); reg = { list: r.entries.filter((e) => e.kind === 'library'), revoked: (r.revoked || []).filter((x) => x.kind === 'library') }; } catch { reg = null; } }
     const plan = planRequires(unmet, reg, saved);
     const ready = [];
     for (const p of plan.add) {
-      if (p.source === 'builtin') { ready.push({ ...p, man: BUILTIN[p.req.id], name: manName(BUILTIN[p.req.id]) }); continue; }
       try { const r = p.source === 'saved' ? await libStoreEntry(p.req.id) : await registryEntry('library', p.req.id); ready.push({ ...p, man: p.source === 'registry' && r.entry && r.entry.version ? { ...r.data, version: r.entry.version } : r.data, name: r.data.name, code: r.tier === 'source' || (r.review && r.review.length), review: r.review || [] }); }
       catch { plan.missing.push({ req: p.req, why: 'it could not be fetched from the shared libraries' }); }
     }
@@ -3629,8 +3679,7 @@ async function offerRequires(b) {
       }
       try {
         const settings = requiredSettings(r.man, r.req);
-        if (r.source === 'builtin') addInstance(r.man, settings, { needBy: b.id, quiet: true });
-        else { const m = addManifest(r.man, settings, { needBy: b.id, quiet: true }); await installLibFiles(m); }
+        const m = addManifest(r.man, settings, { needBy: b.id, quiet: true }); await installLibFiles(m);
         added.push(r.name);
       } catch (err) { cons('warn', `Library ${r.req.id} (needed by ${b.name}) was not added: ${err.message}`); }
     }
@@ -3678,7 +3727,7 @@ function browseShared(kind, back) {
 function addInstance(man, settings, opt = {}) {
   snap();
   project.manifests = project.manifests || {};
-  if (!BUILTIN[man.id]) project.manifests[man.id] = man;
+  project.manifests[man.id] = man;
   const i = newLibInstance(project, man);
   if (settings) Object.assign(i.settings, settings);
   if (opt.needBy) i.needBy = opt.needBy;
@@ -3689,11 +3738,10 @@ function addInstance(man, settings, opt = {}) {
 // After adding a library: what happens next, in one place.
 function libNextSteps(inst, man) {
   const set = (man.settings || []).length;
-  const fw = !BUILTIN[man.id] || ['pulse', 'ain', 'aout', 'oled'].includes(man.id);
   askDialog({ title: `Added ${inst.name}`, ok: 'OK', cancel: '', wide: false, text: [
     set ? `- Its settings (${(man.settings || []).map((x) => x.name).join(', ')}) are on the Libraries page: click ${inst.name} in the left panel.` : '- It has no settings.',
     `- Its instructions are in the insert bar under Library > ${inst.name}, and in Insert > Library functions.`,
-    fw ? '- The next Download builds it into the board\'s firmware and puts it on the board (it asks first, and takes a minute or two the first time).' : '- The next Download sends it with the program.',
+    '- The next Download builds it into the board\'s firmware and puts it on the board (it asks first, and takes a minute or two the first time).',
   ].join('\n') });
 }
 
@@ -3886,21 +3934,14 @@ function openAddBoard(editId) {
 }
 
 // "Add library" popup: a searchable list of the libraries that can be added, each with an Add button.
-// "Add a library": one list. The features built into espLadder's firmware, the libraries in this project, the ones saved
-// on this computer, and the shared libraries (when the registry answers), with "Add your own..." at the bottom for a
-// library definition written by an AI. No third-party library ships with the app.
+// "Add a library": one list. The libraries in this project, the ones saved on this computer, and the shared libraries
+// (when the registry answers), with "Add your own..." at the bottom for a library definition written by an AI.
+// No library ships with the app.
 function openAddLibrary() {
   const m = $('#fwModal');
   const nInstr = (man) => { const n = (man.functions || []).length; return `${n} instruction${n === 1 ? '' : 's'}`; };
-  const mine = Object.values(project.manifests || {}).filter((x) => !BUILTIN[x.id]);
-  const rows = [
-    ...(board().oled ? [{ man: OLED_MANIFEST, once: true, src: 'Built into espLadder', desc: '128x64 OLED screen: clear, text, numbers, lines, boxes, progress bars, brightness' }] : []),
-    { man: PULSE_MANIFEST, src: 'Built into espLadder', desc: 'Count pulses and measure frequency, pulse width and period on a GPIO pin (one per signal)' },
-    { man: AIN_MANIFEST, src: 'Built into espLadder', desc: 'Analog input: raw reading, millivolts and scaling to engineering units (one per signal)' },
-    { man: AOUT_MANIFEST, src: 'Built into espLadder', desc: 'PWM or DAC analog output set as a percentage (one per output)' },
-    ...mine.map((man) => ({ man, src: 'In this project', desc: man.description || nInstr(man) })),
-  ];
-  const has = (id) => (project.libs || []).some((l) => l.id === id);
+  const mine = Object.values(project.manifests || {});
+  const rows = mine.map((man) => ({ man, src: 'In this project', desc: man.description || nInstr(man) }));
   const known = () => new Set(rows.map((r) => r.man.id));
   let note = 'Looking for libraries saved on this computer and shared ones...';
   // filled in when the helper answers: saved on this computer, then the shared registry
@@ -3922,9 +3963,8 @@ function openAddLibrary() {
     const k = (q || '').trim().toLowerCase();
     const list = rows.filter((r) => !k || `${r.man.name} ${r.man.id} ${r.desc} ${r.src} ${(r.man.functions || []).map((f) => f.name).join(' ')}`.toLowerCase().includes(k));
     $('#alRows').innerHTML = list.map((r) => {
-      const added = r.once && has(r.man.id);
       const tag = r.reg && r.reg.tier === 'source' ? ' <span class="regtag warn" title="Carries C++ that is built into your firmware. You are asked before it is added.">custom code</span>' : '';
-      return `<tr><td><b>${esc(manName(r.man))}</b>${tag}<div class="muted small">${esc(r.src)}</div></td><td class="small">${esc(r.desc)}</td><td class="r">${added ? '<span class="muted small">Added</span>' : `<button class="primary" data-al="${esc(r.man.id)}">Add</button>`} <button class="mini rowmenu" data-alm="${esc(r.man.id)}" title="More about this library" aria-label="More about ${esc(manName(r.man))}">⋯</button></td></tr>`;
+      return `<tr><td><b>${esc(manName(r.man))}</b>${tag}<div class="muted small">${esc(r.src)}</div></td><td class="small">${esc(r.desc)}</td><td class="r"><button class="primary" data-al="${esc(r.man.id)}">Add</button> <button class="mini rowmenu" data-alm="${esc(r.man.id)}" title="More about this library" aria-label="More about ${esc(manName(r.man))}">⋯</button></td></tr>`;
     }).join('') + (note ? `<tr><td colspan="3" class="muted small">${esc(note)}</td></tr>` : '')
       + `<tr><td><b>Add your own...</b><div class="muted small">Any Arduino or PlatformIO library</div></td><td class="small">Ask your AI to write a library definition with the espladder-library-manifest skill, then paste it here.</td><td class="r"><button data-al="__paste">Paste a library definition...</button><button data-al="__skill" title="Get the instructions your AI needs to write a library definition">Need the skill?</button></td></tr>`;
   };
@@ -4045,74 +4085,9 @@ async function onLibsChange(e) {
   }
 }
 
-// ---------- simulator library hooks and OLED preview ----------
-const oled = { cv: null, ctx: null, size: 0, contrast: 255 };
-function oledEnsure() {
-  if (oled.cv) return;
-  const c = document.createElement('canvas');
-  c.width = 128; c.height = 64; c.id = 'oledprev'; c.title = 'OLED preview (simulation)';
-  c.style.cssText = 'position:fixed;right:14px;bottom:14px;width:256px;height:128px;image-rendering:pixelated;background:#000;border:2px solid #556;border-radius:6px;z-index:50';
-  document.body.appendChild(c);
-  oled.cv = c; oled.ctx = c.getContext('2d'); oled.ctx.fillStyle = '#000'; oled.ctx.fillRect(0, 0, 128, 64);
-}
-function oledRemove() { if (oled.cv) { oled.cv.remove(); oled.cv = oled.ctx = null; } }
-// Pulse inputs in simulation follow the input tag on the same GPIO pin (click it in the Tags tab or on a contact).
-const simPulses = new Map();
-function simPulseSetup() {
-  simPulses.clear();
-  (project.libs || []).forEach((l, i) => { if (l.id === 'pulse') simPulses.set(i, Object.assign(new PulseSim(l.settings?.edge ?? 0, l.settings?.filterUs ?? 0), { _pin: l.settings?.pin, _prev: null })); });
-}
-function simPulseSample() {
-  const now = Math.round(performance.now() * 1000);
-  for (const ps of simPulses.values()) {
-    const tg = project.tags.find((t) => t.kind === 'input' && String(t.pin) === String(ps._pin));
-    if (!tg) continue;
-    const level = !!dt[tagSlot(project, tg.name)];
-    if (ps._prev === null) ps._prev = level;
-    else if (level !== ps._prev) { ps._prev = level; ps.onEdge(level, now); }
-  }
-}
-function simLibCall(instIx, fnIx, args) {
-  const inst = project.libs[instIx]; if (!inst) return;
-  const man = getManifest(project, inst.id); const fn = man?.functions[fnIx]; if (!fn) return;
-  if (inst.id === 'mqtt') return fn.id === 'conn' ? 1 : undefined;  // no broker in simulation; MQTT_SUB results are edited in the Tags tab
-  if (inst.id === 'pulse') {
-    const ps = simPulses.get(instIx); if (!ps) return;
-    switch (fn.id) {
-      case 'count': return ps.count | 0;
-      case 'reset': ps.reset(); return;
-      case 'freq': return ps.freq(Math.round(performance.now()), +args[0] || 0);
-      case 'width': return ps.widthUs(+args[0] !== 0);
-      case 'period': return ps.periodUs;
-    }
-    return;
-  }
-  if (inst.id === 'ain') {
-    // no analog signal in simulation: raw/mV results are edited in the Tags tab, scaling is computed from a mid-range reading
-    if (fn.id === 'scale') return ioxScale(2048, +args[0], +args[1], +args[2], +args[3]);
-    return fn.id === 'raw' ? 2048 : fn.id === 'mv' ? 1650 : undefined;
-  }
-  if (inst.id !== 'oled') return;
-  oledEnsure();
-  const g = oled.ctx; g.fillStyle = '#7fd7ff'; g.strokeStyle = '#7fd7ff'; g.lineWidth = 1;
-  const font = ['8px monospace', '11px monospace', '16px monospace'][oled.size] || '8px monospace';
-  g.font = font; g.textBaseline = 'alphabetic';
-  const num = (v) => +v || 0;
-  switch (fn.id) {
-    case 'clear': g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64); break;
-    case 'font': oled.size = Math.max(0, Math.min(2, num(args[0]))); break;
-    case 'text': g.fillText(String(args[2]), num(args[0]), num(args[1])); break;
-    case 'value': { const d = Math.max(0, Math.min(6, num(args[3]))); g.fillText(num(args[2]).toFixed(d), num(args[0]), num(args[1])); break; }
-    case 'line': g.beginPath(); g.moveTo(num(args[0]) + .5, num(args[1]) + .5); g.lineTo(num(args[2]) + .5, num(args[3]) + .5); g.stroke(); break;
-    case 'box': if (num(args[4])) g.fillRect(num(args[0]), num(args[1]), num(args[2]), num(args[3])); else g.strokeRect(num(args[0]) + .5, num(args[1]) + .5, num(args[2]) - 1, num(args[3]) - 1); break;
-    case 'bar': {
-      const [x, y, w, h, v, lo, hi] = args.map(num); g.strokeRect(x + .5, y + .5, w - 1, h - 1);
-      const span = hi - lo; let f = span ? (v - lo) / span : 0; f = Math.max(0, Math.min(1, f)); const fw = Math.floor((w - 4) * f); if (fw > 0) g.fillRect(x + 2, y + 2, fw, h - 4); break;
-    }
-    case 'status': g.fillText('SIM 192.168.0.50 RUN', num(args[0]), num(args[1])); break;
-    case 'contrast': oled.cv.style.opacity = String(0.25 + 0.75 * Math.max(0, Math.min(255, num(args[0]))) / 255); break;
-  }
-}
+// ---------- simulator library hooks ----------
+// Library code does not run in Simulate: a library function's result stays as it is (type a value in the Value column).
+function simLibCall() { return undefined; }
 
 // ---------- top bar, tabs, modes ----------
 function syncTop() {
@@ -4212,7 +4187,6 @@ async function pollLive() {
 const simHooks = { libCall: (i, f, a) => simLibCall(i, f, a) };
 function setMode(m) {
   stopTimers(); trendUI.reset(); liveProg = null;
-  if (m !== 'sim') oledRemove(); else { oled.size = 0; oled.contrast = 255; }
   if (m === 'sim') {
     if (!compileResult.ok) { consoleErrors(compileResult.errors, 'Cannot simulate: the program has errors'); m = 'edit'; }
     else {
@@ -4221,14 +4195,11 @@ function setMode(m) {
       applyForces(dt, forceSlots(project));
       simRt = createRuntime(simPkg);
       simLast = performance.now();
-      simPulseSetup();
-      if (project.libs.some((l) => l.id === 'oled')) { oledEnsure(); oled.ctx.fillStyle = '#000'; oled.ctx.fillRect(0, 0, 128, 64); }
       simTimer = setInterval(() => {
         // run as many scans as real time allows so timers keep true time
         const now = performance.now(), elapsed = Math.min(Math.max(now - simLast, 1), 250);
         simLast = now;
         const n = Math.max(1, Math.round(elapsed / simPkg.scanMs)), ms = Math.max(1, Math.round(elapsed / n));
-        simPulseSample();
         const fs = forceSlots(project);  // same two places as the firmware scan task: before the scan and before the outputs
         for (let i = 0; i < n; i++) {
           applyForces(dt, fs);

@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag } from '../editor/js/model.js';
+import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
 import { checkBoard, boardHeader, boardIni } from '../editor/js/boardcheck.js';
@@ -391,10 +391,11 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(!compileProject(bad, v3).ok, 'a missing argument is a compile error');
 }
 
-// 7. Generated glue for the built-in OLED and a scanned DHT header: compile it against stubs and run a program
+// 7. Generated glue for an OLED library and a scanned DHT header: compile it against stubs and run a program
 {
   const { generateGlue } = await import('../editor/js/libgen.js');
-  const { OLED_MANIFEST, newLibInstance, newLibElement } = await import('../editor/js/libs.js');
+  const { newLibInstance, newLibElement } = await import('../editor/js/libs.js');
+  const { OLED_MANIFEST } = await import('./fixtures/oled_manifest.mjs');
   // a manifest as the espladder-library-manifest skill writes it (checked by checkManifest)
   const dht = { id: 'dht', name: 'DHT temperature and humidity', include: ['DHT.h'], deps: ['adafruit/DHT sensor library'], type: 'DHT',
     settings: [{ name: 'pin', type: 'int', label: 'Data pin', default: 4 }, { name: 'type', type: 'int', label: 'Sensor type', default: 22 }, { name: 'count', type: 'int', label: 'Count', default: 6 }],
@@ -407,7 +408,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(checkManifest(dht).length === 0, 'the DHT manifest passes checkManifest: ' + checkManifest(dht).join('; '));
   ok(checkManifest({ ...dht, functions: [{ ...dht.functions[0], name: 'bad name' }] }).length === 1 && checkManifest({ id: 'x', name: 'x', functions: [{ id: 'a', name: 'AA', label: 'l', args: [{ name: 'q', type: 'int', choices: [{ v: '1', t: 'one' }] }], ret: 'int', expr: '1' }] }).length === 1, 'checkManifest reports bad names and one-entry choices');
   const p = newProject(v3);
-  p.manifests = { dht };
+  p.manifests = { dht, oled: OLED_MANIFEST };
   p.libs = [newLibInstance(p, OLED_MANIFEST)];
   p.libs.push({ name: 'Room', id: 'dht', settings: { pin: 4, type: 22, count: 6 } });
   p.tags = [{ name: 'T', type: 'REAL', kind: 'memory' }, { name: 'H', type: 'REAL', kind: 'memory' }];
@@ -451,7 +452,7 @@ function crossCheck(name, proj, vectors, hooks) {
 // ---- a library function's "off": runs once when the rung that called it goes false ----
 {
   const { generateGlue } = await import('../editor/js/libgen.js');
-  const { manifestHash, checkManifest, AOUT_MANIFEST } = await import('../editor/js/libs.js');
+  const { manifestHash, checkManifest } = await import('../editor/js/libs.js');
   const led = { id: 'led', name: 'Test LED', include: [], deps: [], type: 'int', settings: [], functions: [
     { id: 'set', name: 'LED_SET', label: 'Set the level, 0 to 100. It goes to 0 when the rung is false', args: [{ name: 'percent', type: 'float', default: '' }], ret: null, code: 'printf("set %g\\n", percent);', off: 'printf("off\\n");' },
     { id: 'ping', name: 'LED_PING', label: 'Ping, with nothing to undo', args: [], ret: null, code: 'printf("ping\\n");' },
@@ -459,8 +460,6 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(checkManifest(led).length === 0 && checkManifest({ ...led, functions: [{ ...led.functions[0], off: '' }] }).length === 1 && checkManifest({ ...led, functions: [{ ...led.functions[0], off: 5 }] }).length === 1, 'manifest: off is C++ text, and an empty or non-text off is refused');
   const noOff = { ...led, functions: led.functions.map(({ off, ...f }) => f) };
   ok(manifestHash(led) !== manifestHash(noOff), 'manifest: adding an off changes the hash, so a board built without it asks for a new firmware');
-  const aout = AOUT_MANIFEST.functions.find((f) => f.id === 'set');
-  ok(aout.off === '{obj}.set(0);' && /goes to 0 when the rung is false/.test(aout.label) && checkManifest(AOUT_MANIFEST).length === 0, 'analog output: AOUT_SET turns the output to 0 when the rung is false');
   const p = newProject(v3);
   p.manifests = { led };
   p.libs = [{ name: 'L', id: 'led', settings: {} }];
@@ -622,9 +621,7 @@ if (gpp.status === 0) {
   }
 }
 {
-  const { PulseSim, ioxScale, ioxDuty } = await import('../editor/js/ioext.js');
-  const { PULSE_MANIFEST, AIN_MANIFEST, AOUT_MANIFEST, newLibInstance, newLibElement } = await import('../editor/js/libs.js');
-  const { generateGlue } = await import('../editor/js/libgen.js');
+  const { PulseSim, ioxMvDuty, ioxMvDac, ioxPctDuty, ioxPwmBits } = await import('../editor/js/ioext.js');
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'iox-'));
   const exe = path.join(d, 'ioext_host');
   const b = gpp.status === 0 ? spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'ioext_host.cpp')], { encoding: 'utf8' }) : { status: -1, stderr: '' };
@@ -633,50 +630,102 @@ if (gpp.status === 0) {
     const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout.trim().split('\n');
     const cfg = [[0, 0], [1, 0], [2, 0], [0, 500], [2, 300]];
     const ev = [[1, 1000], [0, 1300], [1, 2000], [0, 2300], [1, 3000], [0, 3300], [1, 3100000], [0, 3100200], [1, 3100300], [0, 3100400], [1, 3100900], [0, 4294967200], [1, 4294967290], [0, 100]];
-    const f32 = Math.fround;
-    const js = cfg.map(([e, f]) => { const p = new PulseSim(e, f); for (const [l, t] of ev) p.onEdge(!!l, t); return `pulse e${e} f${f}: count ${p.count} rises ${p.rises} high ${p.highUs} low ${p.lowUs} period ${p.periodUs} w1 ${f32(p.widthUs(true))} w0 ${f32(p.widthUs(false))}`; });
+    const js = cfg.map(([e, f]) => { const p = new PulseSim(e, f); for (const [l, t] of ev) p.onEdge(!!l, t); return `pulse e${e} f${f}: count ${p.count} rises ${p.rises} high ${p.highUs} low ${p.lowUs} period ${p.periodUs}`; });
     out.slice(0, 5).forEach((l, i) => ok(l === js[i], `pulse core matches JS (${cfg[i]}): C++ "${l}" vs JS "${js[i]}"`));
     const q = new PulseSim(0, 0), hz = [];
-    for (let ms = 0; ms <= 3000; ms += 50) { if (ms < 1500) { q.onEdge(true, ms * 1000); q.onEdge(false, ms * 1000 + 10000); } const fr = q.freq(ms, 500); if (ms % 500 === 0 && hz.length < 8) hz.push(fr.toFixed(3)); }
-    ok(out[5] === 'freq: ' + hz.join(' '), 'pulse frequency matches JS: ' + out[5] + ' vs ' + hz.join(' '));
-    const sc = [ioxScale(2048, 0, 4095, 0, 100), ioxScale(-5, 0, 4095, 0, 100), ioxScale(5000, 0, 4095, 4, 20), ioxScale(1, 5, 5, 7, 9), ioxScale(819, 819, 4095, 4, 20)].map((v) => v.toFixed(4)).join(' ');
-    ok(out[6] === 'scale: ' + sc, 'scaling matches JS: ' + out[6] + ' vs ' + sc);
-    const du = `duty: ${ioxDuty(0, 10)} ${ioxDuty(50, 10)} ${ioxDuty(100, 10)} ${ioxDuty(150, 10)} ${ioxDuty(-3, 10)} dac ${ioxDuty(50, 8)} ${ioxDuty(100, 8)}`;
-    ok(out[7] === du, 'duty matches JS: ' + out[7] + ' vs ' + du);
+    for (let ms = 0; ms <= 12000; ms += 50) { if (ms < 1500) { q.onEdge(true, ms * 1000); q.onEdge(false, ms * 1000 + 10000); } if (ms % 250 === 0) hz.push(q.hz(ms * 1000 + 20000).toFixed(3)); }
+    ok(out[5] === 'hz: ' + hz.join(' '), 'pulse frequency matches JS: ' + out[5] + ' vs ' + hz.join(' '));
+    ok(hz[1] === '20.000' && hz[hz.length - 1] === '0.000' && +hz[12] < 20 && +hz[12] > 0, 'pulse frequency: 20 Hz while pulsing, falls off when the pulses stop, 0 after 10 s');
+    const mv = `mv: ${ioxMvDuty(0, 12)} ${ioxMvDuty(1650, 12)} ${ioxMvDuty(3300, 12)} ${ioxMvDuty(5000, 12)} ${ioxMvDuty(-3, 12)} dac ${ioxMvDac(1650)} ${ioxMvDac(3300)}`;
+    ok(out[6] === mv, 'millivolts to duty matches JS: ' + out[6] + ' vs ' + mv);
+    const pct = `pct: ${ioxPctDuty(0, 13)} ${ioxPctDuty(25, 13)} ${ioxPctDuty(100, 13)} ${ioxPctDuty(150, 8)} ${ioxPctDuty(-1, 8)}`;
+    ok(out[7] === pct, 'percent to duty matches JS: ' + out[7] + ' vs ' + pct);
+    const bits = `bits: ${ioxPwmBits(1)} ${ioxPwmBits(1000)} ${ioxPwmBits(20000)} ${ioxPwmBits(1000000)} ${ioxPwmBits(40000000)}`;
+    ok(out[8] === bits && bits === 'bits: 13 13 11 6 1', 'PWM resolution for a frequency matches JS: ' + out[8] + ' vs ' + bits);
   }
-  // 100 pulses at 1 kHz plus noise are counted at their real rate whatever the scan time
+  // 100 pulses at 1 kHz are counted at their real rate whatever the scan time
   const p = new PulseSim(0, 0); for (let i = 0; i < 100; i++) { p.onEdge(true, i * 1000); p.onEdge(false, i * 1000 + 500); }
   ok(p.count === 100 && p.periodUs === 1000 && p.highUs === 500 && p.lowUs === 500, 'pulse train timing');
-  // instructions compile and the glue (with all three libraries, two pulse instances) builds against stubs
-  const q = newProject(v3);
-  q.libs = [newLibInstance(q, PULSE_MANIFEST), newLibInstance(q, PULSE_MANIFEST), newLibInstance(q, AIN_MANIFEST), newLibInstance(q, AOUT_MANIFEST)];
-  q.libs[0].settings.pin = 5; q.libs[1].settings.pin = 6; q.libs[2].settings.pin = 34; q.libs[3].settings.pin = 25;
-  q.tags = [{ name: 'Cnt', type: 'INT', kind: 'memory' }, { name: 'Hz', type: 'REAL', kind: 'memory' }, { name: 'Wid', type: 'REAL', kind: 'memory' }, { name: 'Lvl', type: 'REAL', kind: 'memory' }, { name: 'Zero', type: 'BOOL', kind: 'memory' }, { name: 'Raw', type: 'INT', kind: 'memory' }, { name: 'Temp', type: 'REAL', kind: 'memory' }];
-  const fn = (m, id) => m.functions.find((x) => x.id === id);
-  const el = (ix, m, id, args, ret = '') => ({ ...newLibElement(q.libs[ix], fn(m, id)), args, ret });
-  q.programs = [{ name: 'Main', mode: 'scan', intervalMs: 10, rungs: [
-    { comment: '', elements: [el(0, PULSE_MANIFEST, 'count', [], 'Cnt')] },
-    { comment: '', elements: [el(0, PULSE_MANIFEST, 'freq', ['1000'], 'Hz')] },
-    { comment: '', elements: [el(1, PULSE_MANIFEST, 'width', ['1'], 'Wid')] },
-    { comment: '', elements: [{ t: 'XIC', tag: 'Zero' }, el(0, PULSE_MANIFEST, 'reset', [])] },
-    { comment: '', elements: [el(2, AIN_MANIFEST, 'raw', [], 'Raw')] },
-    { comment: '', elements: [el(2, AIN_MANIFEST, 'scale', ['0', '4095', '4', '20'], 'Temp')] },
-    { comment: '', elements: [el(3, AOUT_MANIFEST, 'set', ['Temp'])] },
-  ] }];
-  q.active = 0;
-  const rq = compileProject(q, v3);
-  ok(rq.ok, 'pulse/analog instructions compile: ' + JSON.stringify(rq.errors));
-  const g = generateGlue(q);
-  ok(g.ids.join() === 'pulse,ain,aout' && /new PulseIn\(pin, edge, filterUs, pull\)/.test(g.cpp), 'glue lists the three libraries');
-  fs.writeFileSync(path.join(d, 'lib_glue.cpp'), g.cpp);
   if (gpp.status === 0) {
-    const c = spawnSync('g++', ['-fsyntax-only', '-Wall', '-Wextra', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), path.join(d, 'lib_glue.cpp')], { encoding: 'utf8' });
-    ok(c.status === 0, 'pulse/analog glue compiles: ' + c.stderr.slice(0, 800));
     const c2 = spawnSync('g++', ['-fsyntax-only', '-Wall', '-Wextra', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), path.join(here, '../firmware/src/ioext.cpp')], { encoding: 'utf8' });
-    ok(c2.status === 0, 'ioext.cpp compiles against stubs: ' + c2.stderr.slice(0, 800));
+    ok(c2.status === 0, 'ioext.cpp compiles against stubs (Arduino core 2): ' + c2.stderr.slice(0, 800));
+    const c3 = spawnSync('g++', ['-fsyntax-only', '-Wall', '-Wextra', '-DESP_ARDUINO_VERSION_MAJOR=3', '-DCONFIG_IDF_TARGET_ESP32', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), path.join(here, '../firmware/src/ioext.cpp')], { encoding: 'utf8' });
+    ok(c3.status === 0, 'ioext.cpp compiles against stubs (Arduino core 3, ESP32 with a DAC): ' + c3.stderr.slice(0, 800));
   }
 }
 
+// ---- analog and pulse tag kinds ----
+{
+  const dk = boards.find((x) => x.id === 'esp32_devkit_v1');
+  const mk = () => {
+    const q = emptyProject(dk);
+    q.tags = [
+      { name: 'Level', type: 'INT', kind: 'analogIn', pin: 34, pull: 'none', invert: false },
+      { name: 'Valve', type: 'INT', kind: 'analogOut', pin: 25, pull: 'none', invert: false, init: 500 },
+      { name: 'Dim', type: 'INT', kind: 'analogOut', pin: 26, pull: 'none', invert: false },
+      { name: 'Flow', type: 'INT', kind: 'pulseIn', pin: 4, pull: 'up', invert: true, edge: 'falling', filterUs: 200 },
+      { name: 'Buzz', type: 'INT', kind: 'pulseOut', pin: 5, pull: 'none', invert: false, freq: 2500 },
+      { name: 'Hz', type: 'REAL', kind: 'memory' }, { name: 'W', type: 'INT', kind: 'memory' }, { name: 'Pct', type: 'REAL', kind: 'memory' },
+      { name: 'Zero', type: 'BOOL', kind: 'memory' },
+    ];
+    q.programs[0].rungs = [
+      { comment: '', elements: [{ t: 'SCL', a: 'Level', inLo: '0', inHi: '3300', outLo: '0', outHi: '100', dest: 'Pct' }] },
+      { comment: '', elements: [{ t: 'MOV', a: 'Flow.FREQ', dest: 'Hz' }] },
+      { comment: '', elements: [{ t: 'MOV', a: 'Flow.WIDTH', dest: 'W' }] },
+      { comment: '', elements: [{ t: 'XIC', tag: 'Zero' }, { t: 'MOV', a: '0', dest: 'Flow' }] },
+      { comment: '', elements: [{ t: 'MOV', a: '440', dest: 'Buzz.FREQ' }] },
+      { comment: '', elements: [{ t: 'MOV', a: '50', dest: 'Buzz' }] },
+      { comment: '', elements: [{ t: 'MOV', a: 'Level', dest: 'Valve' }] },
+    ];
+    return q;
+  };
+  const q = mk();
+  const r = compileProject(q, dk);
+  ok(r.ok, 'analog and pulse tags compile: ' + JSON.stringify(r.errors));
+  const pkg = parsePackage(r.bytes);
+  const at = (n) => slotMap(q).bases.get(n).base;
+  const ai = (n) => pkg.aios.find((x) => x.slot === at(n));
+  ok(String.fromCharCode(...r.bytes.subarray(0, 4)) === 'LDR5' && pkg.aios.length === 5, 'a program with analog or pulse pins is an LDR5 package with one entry per pin');
+  ok(ai('Level').kind === 1 && ai('Valve').kind === 2 && ai('Flow').kind === 3 && ai('Buzz').kind === 4, 'each kind gets its code');
+  ok(ai('Flow').flags === (1 | (1 << 2) | 16) && ai('Flow').param === 200 && ai('Flow').pin === 4, 'pulse in: pull up, falling edge, invert and the filter are sent');
+  ok(ai('Buzz').param === 2500 && pkg.inits.some((x) => x.slot === at('Buzz') + 1 && x.value === 2500), 'pulse out: the frequency starts in Buzz.FREQ');
+  ok(pkg.inits.some((x) => x.slot === at('Valve') && x.value === 500), 'analog out: the start value is an initial value');
+  ok(slotMap(q).total >= at('Flow') + 3 && at('Buzz') !== at('Flow') + 1 && at('Buzz') !== at('Flow') + 2, 'pulse in takes three slots, pulse out two');
+  ok(parseRef(q, 'Flow.FREQ').float && !parseRef(q, 'Flow.WIDTH').float && !parseRef(q, 'Flow').float && parseRef(q, 'Buzz.FREQ').slot === at('Buzz') + 1, 'Flow.FREQ is REAL, WIDTH and the count are INT');
+  ok(parseRef(q, 'Level.FREQ').error && parseRef(q, 'Flow.ACC').error, 'only the pulse kinds have members');
+  const warns = r.warnings.map((w) => w.msg).join(' | ');
+  ok(!/Valve|Dim/.test(warns), 'no PWM note on the ESP32 DAC pins 25 and 26: ' + warns);
+  // writes the board does not allow
+  const bad = (rung) => { const x = mk(); x.programs[0].rungs.push({ comment: '', elements: [rung] }); return compileProject(x, dk).errors.map((e) => e.msg).join(' | '); };
+  ok(/analog in tag/.test(bad({ t: 'MOV', a: '1', dest: 'Level' })), 'writing an analog in tag is an error');
+  ok(/read only/.test(bad({ t: 'MOV', a: '1', dest: 'Flow.FREQ' })) && /read only/.test(bad({ t: 'MOV', a: '1', dest: 'Flow.WIDTH' })), 'writing Flow.FREQ or Flow.WIDTH is an error');
+  // pins
+  const pin = (name, v, kind) => { const x = mk(); const t = x.tags.find((y) => y.name === name); t.pin = v; if (kind) t.kind = kind; return compileProject(x, dk); };
+  const pw = pin('Dim', 27);
+  ok(pw.ok && pw.warnings.some((w) => /no real analog output.*PWM/.test(w.msg)), 'analog out on a pin without a DAC compiles with a PWM note');
+  ok(pin('Level', 13).warnings.some((w) => /second ADC.*WiFi/.test(w.msg)), 'analog in on an ADC2 pin of a WiFi ESP32 gets a note');
+  ok(pin('Level', 23).warnings.some((w) => /cannot read a voltage/.test(w.msg)), 'analog in on a pin with no ADC gets a note');
+  ok(pin('Valve', 34).errors.some((e) => /input only/.test(e.msg)), 'analog out on an input-only pin is an error');
+  ok(pin('Flow', 5).errors.some((e) => /used by both/.test(e.msg)), 'two tags on one pin is an error');
+  ok(pin('Flow', 3).errors.some((e) => /not in the pin list|reserved/.test(e.msg)), 'a pin the board does not list is an error');
+  const real = mk(); real.tags[0].type = 'REAL';
+  ok(compileProject(real, dk).errors.some((e) => /needs data type INT/.test(e.msg)), 'the analog and pulse kinds need INT');
+  const none = mk(); none.tags[0].pin = null;
+  const rn = compileProject(none, dk);
+  ok(rn.ok && rn.warnings.some((w) => /Level.*no pin, it stays 0/.test(w.msg)), 'analog in with no pin compiles and says it stays 0');
+  const f0 = mk(); f0.tags[4].freq = 0;
+  ok(compileProject(f0, dk).errors.some((e) => /frequency must be/.test(e.msg)), 'a pulse out frequency of 0 is an error');
+  // C++ VM reads the LDR5 package
+  if (exe) {
+    fs.writeFileSync(path.join(tmp, 'aio.hex'), toHex(r.bytes));
+    fs.writeFileSync(path.join(tmp, 'aio.vec'), `1 10 ${at('Zero')}=1\n`);
+    const run = spawnSync(exe, [path.join(tmp, 'aio.hex'), path.join(tmp, 'aio.vec')], { encoding: 'utf8' });
+    const v = run.stdout.trim().split(' ').map(Number);
+    ok(run.status === 0 && v[at('Buzz') + 1] === 440 && v[at('Buzz')] === 50, 'the C++ VM loads an LDR5 package and runs it: ' + run.stdout.slice(0, 120));
+  }
+  // model: the kinds and their labels
+  ok(kindsFor('INT').includes('pulseIn') && !kindsFor('REAL').includes('analogIn') && !kindsFor('BOOL').includes('analogOut'), 'the analog and pulse kinds are offered for INT tags only');
+}
 
 // ---- trend recorder: C++ core vs JS mirror ----
 {
@@ -827,7 +876,7 @@ if (gpp.status === 0) {
   }
   const nb = bl.find((x) => x.id === 'esp32_devkit_v1');
   const po = newProject(nb); po.libs = [{ name: 'oled', id: 'oled', settings: {} }];
-  ok(compileProject(po, nb).errors.some((e) => /no OLED/.test(e.msg)), 'OLED library is refused on a board without a screen');
+  ok(compileProject(po, nb).errors.some((e) => /oled has no library definition/.test(e.msg)), 'the OLED is not built in: a project naming it without its definition is an error');
 }
 {
   const bl = boards;
@@ -837,7 +886,7 @@ if (gpp.status === 0) {
   const good = checkBoard(def);
   ok(good.errors.length === 0 && good.board.pioEnv === 'my_s3_board', 'a good pasted board is accepted, its env is its id: ' + good.errors);
   const hdr = boardHeader(good.board), ini = boardIni(good.board);
-  ok(/BOARD_HAS_OLED 1/.test(hdr) && /OLED_POWER_PIN 11/.test(hdr) && /LED_PIN 2/.test(hdr) && /BOARD_NET_WIFI 1/.test(hdr) && /BOARD_NET_ETH 0/.test(hdr), 'board header has the pins and the network');
+  ok(!/OLED/.test(hdr) && !/U8g2/.test(ini) && !('oled' in good.board) && /LED_PIN 2/.test(hdr) && /BOARD_NET_WIFI 1/.test(hdr) && /BOARD_NET_ETH 0/.test(hdr), 'board header has the pins and the network');
   ok(/\[env:my_s3_board\]/.test(ini) && /-DARDUINO_USB_CDC_ON_BOOT=1/.test(ini) && /default_8MB/.test(ini) && !/BOARD_CUSTOM/.test(ini), 'ini section has env, flag and extra line');
   const bad = (m) => checkBoard(m(JSON.parse(JSON.stringify(def)))).errors.length > 0;
   ok(!bad((d) => { d.id = 'heltec_wifi_kit_32_v3'; return d; }), 'no id is taken by a built in board (there are none)');
@@ -889,7 +938,7 @@ if (gpp.status === 0) {
   ok(/BATTERY_RATIO 4\.9f/.test(boardHeader(ck({ battery: { pin: 1, ratio: 4.9 } }).board)) && !/BATTERY_EN/.test(boardHeader(ck({ battery: { pin: 1, ratio: 4.9 } }).board)), 'battery with no enable pin');
   ok(ck({ battery: { pin: 1, ratio: 100 } }).errors.length > 0 && ck({ battery: { pin: 1 } }).errors.length > 0, 'battery ratio is checked');
   const oled = ck({ oled: { sda: 17, scl: 18 } });
-  ok(oled.errors.length === 0 && /OLED_RST U8X8_PIN_NONE/.test(boardHeader(oled.board)) && /U8g2/.test(boardIni(oled.board)), 'an OLED with no reset pin');
+  ok(oled.errors.length === 0 && !/OLED/.test(boardHeader(oled.board)) && !/U8g2/.test(boardIni(oled.board)) && !('oled' in oled.board), 'a board definition has no OLED any more: an old "oled" field is ignored');
   // expanders
   const exp = { i2c: { sda: 42, scl: 41 }, expanders: [{ chip: 'tca9554', address: 32, pins: [{ pin: 0, caps: 'o', name: 'RELAY1' }, { pin: 1, caps: 'o' }] }, { chip: 'mcp23017', address: 33, pins: [{ pin: 15, caps: 'i', pull: 'up', invert: true }] }] };
   const x = ck(exp);
@@ -904,7 +953,6 @@ if (gpp.status === 0) {
   ok(ck({ ...exp, expanders: [{ ...exp.expanders[0], pins: [{ pin: 0, caps: 'i', pull: 'up' }] }] }).errors.some((e) => /no pull resistors/.test(e)), 'pull-up only on chips that have one');
   ok(ck({ ...exp, expanders: [exp.expanders[0], { ...exp.expanders[1], address: 32 }] }).errors.some((e) => /address 32/.test(e)), 'two expanders on one address is refused');
   ok(ck({ ...exp, i2c: { sda: 4, scl: 41 } }).errors.some((e) => /also in "pins"/.test(e)), 'the i2c pins cannot be tag pins');
-  ok(ck({ ...exp, oled: { sda: 8, scl: 9 } }).errors.some((e) => /same I2C pins/.test(e)) && ck({ ...exp, oled: { sda: 42, scl: 41 } }).errors.length === 0, 'the OLED shares the expander bus');
   ok(ck({ i2c: { sda: 42, scl: 41 } }).errors.some((e) => /no "expanders"/.test(e)), 'i2c without expanders is refused');
   ok(checkBoard({ ...base, pins: [], ...exp }).errors.length === 0, 'a board whose only pins are on expanders is fine');
   // the compiler and the pins
@@ -926,14 +974,13 @@ if (gpp.status === 0) {
   // battery device tag on a board with no battery sense
   const pj5 = emptyProject(plain.board); pj5.tags = [{ name: 'Bat', type: 'REAL', kind: 'device', src: 12 }];
   ok(compileProject(pj5, plain.board).warnings.some((w) => /no battery sense/.test(w.msg)) && !compileProject(pj5, bat.board).warnings.some((w) => /no battery sense/.test(w.msg)), 'the battery device tag warns on a board with no battery sense');
-  // the pulse, analog and PWM libraries need a real GPIO
-  const pj6 = emptyProject(xb); pj6.libs = [{ name: 'pulse1', id: 'pulse', settings: { pin: 64 } }];
-  ok(compileProject(pj6, xb).errors.some((e) => /expander pin/.test(e.msg)), 'the pulse library refuses an expander pin');
+  // the analog and pulse kinds need a GPIO of the board itself
+  const pj6 = emptyProject(xb); pj6.tags = [{ name: 'Flow', type: 'INT', kind: 'pulseIn', pin: 64, pull: 'none', invert: false }];
+  ok(compileProject(pj6, xb).errors.some((e) => /expander pin; pulse in needs a GPIO/.test(e.msg)), 'a pulse in tag refuses an expander pin');
   // no board picked: editing and simulating still work
-  const none = { id: '', name: 'No board yet', none: true, chip: '', network: [], oled: null, pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } };
+  const none = { id: '', name: 'No board yet', none: true, chip: '', network: [], pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } };
   const np = newProject(none);
   ok(np.board === '' && np.tags.every((t) => t.pin === null) && compileProject(np, none).ok, 'with no board the example has no pins and still compiles (Simulate works)');
-  ok(compileProject({ ...emptyProject(none), libs: [{ name: 'oled', id: 'oled', settings: {} }] }, none).errors.every((e) => !/no OLED/.test(e.msg)), 'with no board the OLED library is not refused yet');
 }
 {
   const hb = new Uint8Array(32);
@@ -1454,7 +1501,8 @@ if (gpp.status === 0) {
     ok(/server\.on\("\/api\/force", HTTP_GET/.test(fw) && /server\.on\("\/api\/force", HTTP_POST/.test(fw), 'firmware: /api/force is served');
     ok(/loadStoredForces\(\);/.test(fw) && /LittleFS\.open\(FORCE_PATH, "w"\)/.test(fw), 'firmware: the force list is stored and read back, so it survives a power cycle');
     ok(/"forces\\":" \+ String\(nForces\)/.test(fw), 'firmware: /api/info reports how many forces are installed');
-    ok(/FORCED/.test(fw), 'firmware: the status line says FORCED');
+    ok(/\(forcesOn && nForces\) \? 3/.test(fw) && !/u8g2|OLED/.test(fw), 'firmware: the status LED shows forces (there is no status screen any more)');
+    ok(/aio_read_only\(&prog, \(int\)slot\)/.test(fw), 'firmware: a write to an analog in or a pulse measurement is refused');
     const setFn = fw.slice(fw.indexOf('static void handleSet()'), fw.indexOf('static void handleMqttMap()'));
     ok(/server\.on\("\/api\/set", HTTP_POST, handleSet\)/.test(fw) && /prog\.in\[i\]\.slot == slot/.test(setFn) && /prog\.dev\[i\]\.slot == slot/.test(setFn) && /xSemaphoreTake\(progLock/.test(setFn),
       'firmware: /api/set is served, takes the program lock and refuses input and device slots');
@@ -2289,11 +2337,11 @@ if (gpp.status === 0) {
   ok(unmetRequires(proj, board).length === 1 && unmetRequires(proj, board)[0].id === 'io_x', 'any instance of the library counts, whatever its name or settings');
   ok(unmetRequires({ libs: [] }, { requires: [] }).length === 0 && unmetRequires({}, {}).length === 0, 'no requires, nothing unmet');
 
-  const reqs = [{ id: 'tca9554', version: '1.0.0' }, { id: 'old', version: '2.0.0' }, { id: 'gone' }, { id: 'pulled' }, { id: 'pulse' }];
+  const reqs = [{ id: 'tca9554', version: '1.0.0' }, { id: 'old', version: '2.0.0' }, { id: 'gone' }, { id: 'pulled' }, { id: 'pulse' }];  // pulse: no longer built in
   const list = [{ id: 'tca9554', version: '1.1.0', tier: 'manifest' }, { id: 'old', version: '1.0.0', tier: 'manifest' }, { id: 'pulled', version: '1.0.0', tier: 'manifest' }];
   const pl = planRequires(reqs, { list, revoked: [{ id: 'pulled' }] });
-  ok(pl.add.map((x) => x.req.id).join() === 'tca9554,pulse', 'plan: the registry library and the built in one are added');
-  ok(pl.add.find((x) => x.req.id === 'pulse').source === 'builtin', 'plan: a built in library needs no registry');
+  ok(pl.add.map((x) => x.req.id).join() === 'tca9554', 'plan: the registry library is added');
+  ok(/not in/.test((pl.missing.find((x) => x.req.id === 'pulse') || {}).why || '') && pl.add.every((x) => x.source !== 'builtin'), 'plan: nothing is built in, so an id the registry lacks is missing');
   const why = (id) => (pl.missing.find((x) => x.req.id === id) || {}).why || '';
   ok(/older|newer/.test(why('old')) && /not in/.test(why('gone')) && /withdrawn/.test(why('pulled')), 'plan: too old, unknown and withdrawn are reported, never added');
   ok(planRequires([{ id: 'tca9554' }], null).missing[0].why.includes('could not be reached'), 'plan: no registry reachable is reported');
@@ -2313,15 +2361,15 @@ if (gpp.status === 0) {
 
 // ---- About box for a library ----
 {
-  const { aboutLib, BUILTIN: B } = await import('../editor/js/libs.js');
-  const pa = aboutLib(B.pulse);
-  ok(pa.id === 'pulse' && pa.builtin && /Built in/.test(pa.version) && !/built in/i.test(pa.name), 'about: a built in library says so and shows its id');
+  const libsMod = await import('../editor/js/libs.js');
+  const { aboutLib } = libsMod;
+  ok(!('BUILTIN' in libsMod) && !Object.keys(libsMod).some((k) => /_MANIFEST$/.test(k)), 'no library is built into espLadder');
   const reg1 = aboutLib({ id: 'ioexp', name: 'IO expander', version: '1.2.0' });
-  ok(reg1.id === 'ioexp' && reg1.version === '1.2.0' && !reg1.builtin, 'about: a registry library shows its version');
+  ok(reg1.id === 'ioexp' && reg1.version === '1.2.0', 'about: a registry library shows its version');
   ok(aboutLib({ id: 'mine', name: 'Mine' }).version === 'Not stated', 'about: a pasted manifest without a version says not stated');
   const { requiresSnippet } = await import('../editor/js/libs.js');
   ok(requiresSnippet({ id: 'ioexp', name: 'x', version: '1.2.0' }) === '{ "id": "ioexp", "version": "1.2.0" }', 'copy: an id and its version make a requires entry');
-  ok(requiresSnippet({ id: 'mine', name: 'x' }) === '"mine"' && requiresSnippet(B.pulse) === '"pulse"', 'copy: no stated version, or a built in library, copies just the id');
+  ok(requiresSnippet({ id: 'mine', name: 'x' }) === '"mine"', 'copy: no stated version copies just the id');
   ok(checkBoard({ format: 'espladder-board', id: 'snip_board', name: 'Snip', pioEnv: 'snip_board', chip: 'ESP32', led: 2, pins: [{ pin: 2, caps: 'io' }], reserved: [], pio: { board: 'esp32dev' }, requires: [JSON.parse(requiresSnippet({ id: 'ioexp', name: 'x', version: '1.2.0' }))] }, []).errors.length === 0, 'copy: what the button copies is accepted by the board check');
 }
 
@@ -2341,7 +2389,7 @@ if (gpp.status === 0) {
   ls.saveLibrary(dir, mk({ version: '1.3.0' }));
   ok(ls.listLibraries(dir).length === 1 && ls.listLibraries(dir)[0].version === '1.3.0', 'store: saving again replaces the copy');
   const throws = (f) => { try { f(); return false; } catch { return true; } };
-  ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, mk({ id: 'pulse' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id, a built in id and a bad manifest are refused');
+  ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id and a bad manifest are refused');
   ok(ls.readLibrary(dir, '../exio') === null && ls.readLibrary(dir, 'missing') === null, 'store: a path like id or a missing library reads as nothing');
   fs.writeFileSync(path.join(dir, 'bad1.json'), '{ not json'); fs.writeFileSync(path.join(dir, 'wrong.json'), JSON.stringify(mk({ id: 'other' })));
   fs.writeFileSync(path.join(dir, 'broken.json'), JSON.stringify({ id: 'broken', name: 'x', functions: [] }));
@@ -2358,7 +2406,6 @@ if (gpp.status === 0) {
   ok(withReg.add[0].source === 'registry', 'plan: a saved copy that is too old gives way to a newer one in the registry');
   const gone = plan2([{ id: 'exio' }], { list: [], revoked: [{ id: 'exio' }] }, savedList);
   ok(gone.add.length === 0 && /withdrawn/.test(gone.missing[0].why), 'plan: a withdrawn library is not added even when a saved copy exists');
-  ok(plan2([{ id: 'pulse' }], null, []).add[0].source === 'builtin', 'plan: built in still comes first');
 
   // the helper's three endpoints
   const hp = (port) => spawn(process.execPath, [path.join(here, '../helper/serve.js')], { env: { ...process.env, PORT: String(port), ESPLADDER_NO_OPEN: '1', ESPLADDER_LIBSTORE: path.join(dir, 'viahelper') }, stdio: 'ignore' });

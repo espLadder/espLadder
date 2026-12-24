@@ -13,7 +13,7 @@ Use this when the user describes what a machine, process or gadget should do and
 2. Which GPIO each physical input and output is wired to, and whether a switch is wired to ground (use pull `up` and `invert` true so pressed = on) or to 3.3 V (pull `down`, invert false). If the user has not wired anything yet, propose pins from the safe lists below and say so.
 3. Anything with numbers the user must confirm: times, counts, setpoints, scale ranges.
 
-If the user wants a library device (OLED, MQTT, pulse counter, analog in or out), use only the built-in libraries below. For any other library, ask the user to paste its manifest (made with the espladder-library-manifest skill) and copy it into `manifests`. Never invent a manifest or a function.
+Analog inputs and outputs and pulse counting or pulse output are tag kinds (below), not libraries. espLadder has no libraries of its own: for a device that needs one (a screen, a sensor), ask the user to paste its library definition (made with the espladder-library-manifest skill) and copy it into `manifests`. Never invent a library definition or a function.
 
 ## Output format
 
@@ -41,19 +41,24 @@ Everything is a named tag. Never write addresses like I:0/0 or B3:0/0.
 
 - `name`: letters, digits, underscore, starts with a letter or underscore, 32 characters max, unique. Use readable names (`StartBtn`, `PumpRun`, `TankLevel`).
 - `type`: `BOOL`, `INT` (32 bit whole number), `REAL` (decimal), `TIMER`, `COUNTER`.
-- `kind`: BOOL tags are `input`, `output` or `memory`. Every other type is `memory`.
-- `pin`: a GPIO number for a BOOL input or output, otherwise `null`. A BOOL input or output with `null` pin is a virtual tag with no hardware (allowed). Memory tags must have `null`.
+- `kind`: BOOL tags are `input`, `output` or `memory`. INT tags are `memory`, or one of the pin kinds below. REAL, TIMER and COUNTER are `memory`.
+- `pin`: a GPIO number for a BOOL input or output or an INT pin kind, otherwise `null`. A BOOL input or output with `null` pin is a virtual tag with no hardware (allowed). Memory tags must have `null`.
+- INT pin kinds, each on a GPIO of the board itself (never an expander pin, 64 and up):
+  - `analogIn`: the pin's voltage in millivolts (0 to about 3300), read every scan. Read only. Scale it with SCL (for example 0 to 3300 into 0 to 100 psi). On the original ESP32 use pins 32 to 39 (the others do not read while WiFi is on).
+  - `analogOut`: sets a voltage in millivolts, 0 to 3300. On the original ESP32, pins 25 and 26 give a real voltage; any other pin gives PWM with the same average. `init` is the start value.
+  - `pulseIn`: counts pulses. `Name.FREQ` (REAL, Hz) and `Name.WIDTH` (INT, microseconds of the last pulse) are read only. Writing the tag sets the count: `MOV 0` into it resets it. Optional `edge` (`rising` default, `falling`, `both`) and `filterUs` (ignore edges closer than this, 0 default). `pull` and `invert` work as for an input.
+  - `pulseOut`: the tag is the duty cycle, 0 to 100. `Name.FREQ` is the frequency in Hz, readable and writable; `freq` sets the start frequency (1000 default). `invert` works as for an output.
 - `pull`: `up`, `down` or `none` (outputs and memory: `none`). `invert`: true makes the physical level the opposite of the tag.
 - `desc`: one short plain sentence. Always fill it.
 - TIMER: `preset` in milliseconds. COUNTER: `preset` is the count. INT and REAL: `init` is the start value (omit for 0). TIMER and COUNTER may add `acc` for a start accumulator (rare).
-- Members: TIMER has `PRE ACC EN TT DN`, COUNTER has `PRE ACC CU CD DN OV UN`. Write them as `Name.MEMBER`. `.EN .TT .DN .CU .CD .OV .UN` are bits (usable in contacts). `.PRE` and `.ACC` are numbers (usable in compare and math).
-- Data table limit: 1024 slots. BOOL, INT and REAL use 1, TIMER 5, COUNTER 7.
+- Members: TIMER has `PRE ACC EN TT DN`, COUNTER has `PRE ACC CU CD DN OV UN`, a `pulseIn` tag `FREQ WIDTH`, a `pulseOut` tag `FREQ`. Write them as `Name.MEMBER`. `.EN .TT .DN .CU .CD .OV .UN` are bits (usable in contacts). `.PRE` and `.ACC` are numbers (usable in compare and math).
+- Data table limit: 1024 slots. BOOL, INT and REAL use 1, TIMER 5, COUNTER 7, a `pulseIn` tag 3, a `pulseOut` tag 2. At most 16 analog and pulse tags with a pin.
 - Device tags (`kind: "device"`, `src` 0 to 12) report board facts such as scan time, WiFi signal or uptime. Only add them if the user asks for such a value. Source ids: 0 scan us, 1 scan max us, 2 scan avg us, 3 overrun (BOOL), 4 overrun count, 5 free heap, 6 lowest heap, 7 uptime s, 8 WiFi dBm, 9 WiFi connected (BOOL), 10 restart reason, 11 chip temp C (REAL), 12 battery V (REAL, only boards whose definition has `battery`). The tag type must match the source type. They are read only.
 
 ### Pin rules (the editor refuses a project that breaks them)
 
 - Each GPIO is used by one tag only.
-- Pin must be in the board definition's `pins` and not in `reserved`. A pin with `caps` `i` is input only, `o` output only. Pins numbered 64 and up are on I2C expanders (listed under `expanders` in the definition: pin = 64 + 16 x expander index + pin on the chip) and work like any other pin, but not for the pulse, analog or PWM libraries. When a board pin has `invert` or `pull`, give the tag the same `invert` and `pull`. On the original ESP32, GPIO 34 to 39 have no internal pull (use pull `none`), and avoid strapping pins 0, 2, 12, 15 for inputs held at the wrong level at boot.
+- Pin must be in the board definition's `pins` and not in `reserved`. A pin with `caps` `i` is input only, `o` output only. Pins numbered 64 and up are on I2C expanders (listed under `expanders` in the definition: pin = 64 + 16 x expander index + pin on the chip) and work like any other pin for BOOL inputs and outputs, but not for the analog and pulse kinds. When a board pin has `invert` or `pull`, give the tag the same `invert` and `pull`. On the original ESP32, GPIO 34 to 39 have no internal pull (use pull `none`), and avoid strapping pins 0, 2, 12, 15 for inputs held at the wrong level at boot.
 - Outputs cannot use input only pins.
 
 ### Programs
@@ -105,15 +110,9 @@ Rules:
 
 First add an instance to the top level `libs`: `{ "name": "<instance name>", "id": "<library id>", "settings": { ... } }`. In the element, `lib` is the instance name, `fn` is the function id (lower case, shown below), `args` is an array of strings in order (numbers, tag names, or text in double quotes for strings), `ret` is the result tag name or `""`. Max 8 instances. Download of a program that uses libraries needs a one time firmware build, the editor offers it.
 
-Built in libraries:
+Only use libraries whose definition the user gave you. Their functions, arguments and settings are in that definition; copy the definition into `manifests` under its id.
 
-- `oled` (only boards whose definition has `oled`). No settings. Functions: `clear ()`, `font (size 0,1,2)`, `text (x, y, "text")`, `value (x, y, v, decimals)`, `line (x1, y1, x2, y2)`, `box (x, y, w, h, fill)`, `bar (x, y, w, h, v, lo, hi)`, `status (x, y)`, `contrast (level)`. Draw by running `clear` then the draw functions every scan, each on a rung with no conditions.
-- `mqtt`: no settings (broker is set in the editor). `pub (topic, value, retain)`, `pubc (topic, value, retain)` publishes only on change, `txt (topic, "text", retain)`, `sub (topic)` returns a number, `conn ()` returns 1 when connected.
-- `pulse` (count or time a pulse input): settings `pin`, `edge` (0 rising, 1 falling, 2 both), `filterUs`, `pull` (0 none, 1 up, 2 down). Functions `count ()` int, `reset ()`, `freq (gateMs)` REAL on a rung with no conditions, `width (level)`, `period ()`. Do not also make a tag on that pin.
-- `ain` (analog in, ADC1 pins only on the original ESP32: 32 to 39): settings `pin`, `samples` (1 to 64), `atten` (0 to 3, use 3 for 0 to 3.1 V). `raw ()` int, `mv ()` int, `scale (rawLo, rawHi, engLo, engHi)` REAL, clamped.
-- `aout` (PWM or DAC): settings `pin`, `freq`, `mode` (0 PWM, 1 DAC only on ESP32 pins 25 and 26). `set (percent)`.
-
-A rung with no conditions, only outputs, is always true and runs every scan. Use that for `clear`, `text`, scaling and similar work that should always run.
+A rung with no conditions, only outputs, is always true and runs every scan. Use that for scaling and similar work that should always run.
 
 ## Checklist before you answer
 
