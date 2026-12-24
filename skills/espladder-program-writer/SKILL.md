@@ -9,7 +9,7 @@ Use this when the user describes what a machine, process or gadget should do and
 
 ## Before writing, find out (ask only what is missing, one short message)
 
-1. Board. One of: `heltec_wifi_kit_32_v3`, `heltec_wifi_kit_32_v2`, `esp32_devkit_v1`, `esp32_s3_devkitc_1`, `esp32_c3_devkitm_1`, `wemos_d1_mini32`, or a custom board id the user pasted. Never guess a pin for a board you do not know.
+1. Board. espLadder has no boards built in: ask for the board definition the user added (the JSON from Controller Properties > Board > Edit board, or the one the espladder-board-definition skill wrote) and use its `id` as `board`. Without one, write the program with every `pin` set to `null` and say the user assigns pins after adding their board. Never guess a pin for a board you do not know.
 2. Which GPIO each physical input and output is wired to, and whether a switch is wired to ground (use pull `up` and `invert` true so pressed = on) or to 3.3 V (pull `down`, invert false). If the user has not wired anything yet, propose pins from the safe lists below and say so.
 3. Anything with numbers the user must confirm: times, counts, setpoints, scale ranges.
 
@@ -48,18 +48,12 @@ Everything is a named tag. Never write addresses like I:0/0 or B3:0/0.
 - TIMER: `preset` in milliseconds. COUNTER: `preset` is the count. INT and REAL: `init` is the start value (omit for 0). TIMER and COUNTER may add `acc` for a start accumulator (rare).
 - Members: TIMER has `PRE ACC EN TT DN`, COUNTER has `PRE ACC CU CD DN OV UN`. Write them as `Name.MEMBER`. `.EN .TT .DN .CU .CD .OV .UN` are bits (usable in contacts). `.PRE` and `.ACC` are numbers (usable in compare and math).
 - Data table limit: 1024 slots. BOOL, INT and REAL use 1, TIMER 5, COUNTER 7.
-- Device tags (`kind: "device"`, `src` 0 to 12) report board facts such as scan time, WiFi signal or uptime. Only add them if the user asks for such a value. Source ids: 0 scan us, 1 scan max us, 2 scan avg us, 3 overrun (BOOL), 4 overrun count, 5 free heap, 6 lowest heap, 7 uptime s, 8 WiFi dBm, 9 WiFi connected (BOOL), 10 restart reason, 11 chip temp C (REAL), 12 battery V (REAL, Heltec V3 only). The tag type must match the source type. They are read only.
+- Device tags (`kind: "device"`, `src` 0 to 12) report board facts such as scan time, WiFi signal or uptime. Only add them if the user asks for such a value. Source ids: 0 scan us, 1 scan max us, 2 scan avg us, 3 overrun (BOOL), 4 overrun count, 5 free heap, 6 lowest heap, 7 uptime s, 8 WiFi dBm, 9 WiFi connected (BOOL), 10 restart reason, 11 chip temp C (REAL), 12 battery V (REAL, only boards whose definition has `battery`). The tag type must match the source type. They are read only.
 
 ### Pin rules (the editor refuses a project that breaks them)
 
 - Each GPIO is used by one tag only.
-- Pin must be in the board's list and not reserved. Safe choices:
-  - `esp32_devkit_v1` and `wemos_d1_mini32`: 4, 5, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33 for inputs and outputs. 34, 35, 36, 39 are input only and have no internal pull (wire an external resistor, use pull `none`). LED is GPIO 2. Avoid 0, 2, 12, 15 for inputs that are held at the wrong level at boot, avoid 1, 3 (USB serial) and 6 to 11 (flash).
-  - `esp32_s3_devkitc_1`: 1 to 18, 21, 38 to 42, 45 to 48. Avoid 19, 20 (USB), 26 to 37 (flash and PSRAM), 43, 44.
-  - `esp32_c3_devkitm_1`: 0 to 10. LED example pin 3, BOOT button 9.
-  - `heltec_wifi_kit_32_v3`: 0 to 7, 19, 20, 26, 33, 35 (35 is the LED, 0 is PRG).
-  - `heltec_wifi_kit_32_v2`: 0, 2, 5, 12, 13, 14, 17, 18, 19, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 38, 39 (25 is the LED, 34 to 39 input only).
-  - A custom board: use only pins from the definition the user pasted.
+- Pin must be in the board definition's `pins` and not in `reserved`. A pin with `caps` `i` is input only, `o` output only. Pins numbered 64 and up are on I2C expanders (listed under `expanders` in the definition: pin = 64 + 16 x expander index + pin on the chip) and work like any other pin, but not for the pulse, analog or PWM libraries. When a board pin has `invert` or `pull`, give the tag the same `invert` and `pull`. On the original ESP32, GPIO 34 to 39 have no internal pull (use pull `none`), and avoid strapping pins 0, 2, 12, 15 for inputs held at the wrong level at boot.
 - Outputs cannot use input only pins.
 
 ### Programs
@@ -113,7 +107,7 @@ First add an instance to the top level `libs`: `{ "name": "<instance name>", "id
 
 Built in libraries:
 
-- `oled` (only boards with an OLED, the two Heltec boards). No settings. Functions: `clear ()`, `font (size 0,1,2)`, `text (x, y, "text")`, `value (x, y, v, decimals)`, `line (x1, y1, x2, y2)`, `box (x, y, w, h, fill)`, `bar (x, y, w, h, v, lo, hi)`, `status (x, y)`, `contrast (level)`. Draw by running `clear` then the draw functions every scan, each on a rung with no conditions.
+- `oled` (only boards whose definition has `oled`). No settings. Functions: `clear ()`, `font (size 0,1,2)`, `text (x, y, "text")`, `value (x, y, v, decimals)`, `line (x1, y1, x2, y2)`, `box (x, y, w, h, fill)`, `bar (x, y, w, h, v, lo, hi)`, `status (x, y)`, `contrast (level)`. Draw by running `clear` then the draw functions every scan, each on a rung with no conditions.
 - `mqtt`: no settings (broker is set in the editor). `pub (topic, value, retain)`, `pubc (topic, value, retain)` publishes only on change, `txt (topic, "text", retain)`, `sub (topic)` returns a number, `conn ()` returns 1 when connected.
 - `pulse` (count or time a pulse input): settings `pin`, `edge` (0 rising, 1 falling, 2 both), `filterUs`, `pull` (0 none, 1 up, 2 down). Functions `count ()` int, `reset ()`, `freq (gateMs)` REAL on a rung with no conditions, `width (level)`, `period ()`. Do not also make a tag on that pin.
 - `ain` (analog in, ADC1 pins only on the original ESP32: 32 to 39): settings `pin`, `samples` (1 to 64), `atten` (0 to 3, use 3 for 0 to 3.1 V). `raw ()` int, `mv ()` int, `scale (rawLo, rawHi, engLo, engHi)` REAL, clamped.
@@ -141,7 +135,7 @@ After the JSON, tell the user in two or three plain sentences: how to open it (F
 
 ## Worked examples
 
-Each of these opens and compiles in espLadder as written (board `esp32_devkit_v1`).
+Each of these compiles in espLadder on an ESP32 DevKit board definition with id `esp32_devkit_v1`. Use the id and pins of the user's own board.
 
 ### 1. Start and stop with a seal-in (motor)
 

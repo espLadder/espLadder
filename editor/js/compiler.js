@@ -4,6 +4,7 @@ import { buildMqttMap } from './mqtt.js';
 import { DEV_BASE, deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike } from './model.js';
 const MAX_RETAIN = 256;
 import { buildPackage } from './package.js';
+import { pinLabel, EXP_BASE } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE } from './libs.js';
 
 const u32 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
@@ -38,7 +39,10 @@ export function compileProject(project, board) {
       if (!['BOOL', 'INT', 'REAL'].includes(type)) err(`Device tag "${t.name}" must be BOOL, INT or REAL`, 'tags');
       else if (!s) err(`Device tag "${t.name}" has no source (pick one in the Pin column)`, 'tags');
       else if (s.type !== type) err(`Device tag "${t.name}" must be ${s.type} for the source "${s.name}"`, 'tags');
-      else inputs.push({ bit: slot, pin: DEV_BASE + s.id, mode: 0, invert: 0 });
+      else {
+        if (s.id === 12 && board && !board.none && !board.battery) warn(`Device tag "${t.name}" reads the battery, but the definition of ${board.name} has no battery sense: it stays 0`, 'tags');
+        inputs.push({ bit: slot, pin: DEV_BASE + s.id, mode: 0, invert: 0 });
+      }
       return;
     }
     if (type === 'TIMER' || type === 'COUNTER') {
@@ -58,16 +62,22 @@ export function compileProject(project, board) {
     }
     if (!hasPin) return; // virtual input/output, no hardware
     const pin = +t.pin;
-    if (board) {
+    const lbl = pinLabel(board, pin);
+    if (board && !board.none) {
       const r = reservedInfo(pin);
-      if (r) { err(`GPIO ${pin} (${t.name}) is reserved: ${r.why}`, 'tags'); return; }
+      if (r) { err(`${lbl} (${t.name}) is reserved: ${r.why}`, 'tags'); return; }
       const pi = pinInfo(pin);
-      if (!pi) { err(`GPIO ${pin} (${t.name}) is not in the pin list for ${board.name}`, 'tags'); return; }
-      if (t.kind === 'output' && pi.caps === 'i') { err(`GPIO ${pin} (${t.name}) is input only`, 'tags'); return; }
-      if (t.kind === 'input' && board.chip === 'ESP32' && pin >= 34 && t.pull && t.pull !== 'none')
-        warn(`GPIO ${pin} (${t.name}) has no internal pull resistor on the ESP32`, 'tags');
+      if (!pi) { err(`${lbl} (${t.name}) is not in the pin list for ${board.name}`, 'tags'); return; }
+      if (t.kind === 'output' && pi.caps === 'i') { err(`${lbl} (${t.name}) is input only`, 'tags'); return; }
+      if (t.kind === 'input' && pi.caps === 'o') { err(`${lbl} (${t.name}) is output only`, 'tags'); return; }
+      if (t.kind === 'input' && !pi.exp && board.chip === 'ESP32' && pin >= 34 && t.pull && t.pull !== 'none')
+        warn(`${lbl} (${t.name}) has no internal pull resistor on the ESP32`, 'tags');
+      if (t.kind === 'input' && pi.exp && t.pull && t.pull !== 'none') {
+        const x = board.expanders?.[Math.floor((pin - EXP_BASE) / 16)];
+        if (!(x && x.chip === 'mcp23017' && t.pull === 'up')) warn(`${lbl} (${t.name}) is on a ${x ? x.chip : 'expander'}, which has no internal pull-${t.pull === 'down' ? 'down' : 'up'}: the setting is ignored`, 'tags');
+      }
     }
-    if (usedPins.has(pin)) { err(`GPIO ${pin} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
+    if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
     usedPins.set(pin, t.name);
     if (t.kind === 'input') inputs.push({ bit: slot, pin, mode: t.pull === 'up' ? 1 : t.pull === 'down' ? 2 : 0, invert: t.invert ? 1 : 0 });
     else outputs.push({ bit: slot, pin, invert: t.invert ? 1 : 0 });
@@ -276,7 +286,11 @@ export function compileProject(project, board) {
   for (const inst of project.libs || []) {
     const man = getManifest(project, inst.id);
     if (!man) { err(`Library ${inst.name} has no manifest "${inst.id}"`, 'libs'); continue; }
-    if (inst.id === 'oled' && !board.oled) { err(`${board.name} has no OLED, remove the OLED library or pick a board with one`, 'libs'); continue; }
+    if (inst.id === 'oled' && board && !board.none && !board.oled) { err(`${board.name} has no OLED, remove the OLED library or pick a board with one`, 'libs'); continue; }
+    if (['pulse', 'ain', 'aout'].includes(inst.id) && board && !board.none) {
+      const pin = Math.trunc(+(inst.settings?.pin ?? -1));
+      if (pin >= EXP_BASE) err(`${inst.name}: ${pinLabel(board, pin)} is an expander pin; ${man.name || inst.id} needs a GPIO pin of the board itself`, 'libs');
+    }
     libs.push({ name: man.id, hash: manifestHash(man), args: (man.settings || []).map((st) => Math.trunc(+(inst.settings?.[st.name] ?? st.default ?? 0)) || 0) });
   }
   if (libs.length > 8) err('At most 8 library instances', 'libs');

@@ -33,7 +33,6 @@ const ROOT = path.resolve(here, '..');
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const ID = /^[a-z][a-z0-9_]{1,39}$/;
 
-const builtinBoards = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'editor', 'boards.json'), 'utf8')).boards;
 
 function readJson(file, problems, what) {
   let bytes;
@@ -54,7 +53,7 @@ function checkMeta(meta, p, w) {
 // Reads and checks the whole folder. Returns { problems: [text], entries: [{ kind, id, bytes, ...index fields }], revoked }.
 export function loadRegistry(dir) {
   const problems = [], entries = [];
-  const boardIds = new Set(builtinBoards().map((b) => b.id)), pioEnvs = new Set(builtinBoards().map((b) => b.pioEnv));
+  const boardIds = new Set();
   const fnNames = new Map();
   const boardRequires = [];   // checked against the libraries once they are all read
   const libVersions = new Map();
@@ -79,14 +78,9 @@ export function loadRegistry(dir) {
       let review = [];
       if (kind === 'board') {
         if (def && def.id !== ent.name) problems.push(`${w}: the board's id "${def && def.id}" must match the folder name`);
-        // the checker refuses an id or environment that is already built in; for the registry that is also a clash with another entry
-        for (const e of checkBoard(def, builtinBoards()).errors) problems.push(`${w}: ${e}`);
-        if (def && typeof def.pioEnv === 'string') {
-          if (pioEnvs.has(def.pioEnv)) problems.push(`${w}: pioEnv ${def.pioEnv} is used by another board`);
-          pioEnvs.add(def.pioEnv);
-        }
+        for (const e of checkBoard(def).errors) problems.push(`${w}: ${e}`);
         boardIds.add(ent.name);
-        boardRequires.push({ w, board: ent.name, list: (checkBoard(def, builtinBoards()).board || {}).requires || [] });
+        boardRequires.push({ w, board: ent.name, list: (checkBoard(def).board || {}).requires || [] });
       } else {
         if (def && def.id !== ent.name) problems.push(`${w}: the library's id "${def && def.id}" must match the folder name`);
         if (RESERVED_LIBS.includes(ent.name)) problems.push(`${w}: ${ent.name} is a built in library`);

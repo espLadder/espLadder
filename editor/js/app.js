@@ -8,7 +8,7 @@ import * as dev from './device.js';
 import { BOARD, BOARD_EDITOR_FW } from './model.js';
 import { boardCopy, packProject, unpackProject, storedState, PROJECT_FW } from './projstore.js';
 import { createLibView } from './libview.js';
-import { checkBoard } from './boardcheck.js';
+import { checkBoard, boardSource, pinLabel, isExpPin, hasWifi } from './boardcheck.js';
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
@@ -57,18 +57,23 @@ let newTagSessionDepth = 0; // undo depth at the start of the edit session, for 
 
 // Editing is allowed in Edit mode and in Online mode (online edit pushes changes to the running device).
 const ed = () => mode === 'edit' || mode === 'live';
-// Built in boards plus the ones pasted in from an AI (kept on this computer and inside the project file)
+// espLadder has no boards of its own. A board is a definition: added (pasted or from Browse), kept on this computer
+// ("my boards") and inside the project file. A project's own copy wins, so a board edited for "this project only"
+// changes nothing for other projects. `boards` is only what a page built for a board carries with it (none, today).
 const BOARDS_KEY = 'esp32-ladder-boards';
 function savedBoards() { try { const v = JSON.parse(localStorage.getItem(BOARDS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
+function saveMyBoards(list) { try { localStorage.setItem(BOARDS_KEY, JSON.stringify(list)); } catch { /* storage may be blocked, the project keeps its own copy */ } }
 function allBoards() {
-  const out = [...boards];
-  for (const d of [...savedBoards(), ...(project && Array.isArray(project.customBoards) ? project.customBoards : [])]) {
-    const r = checkBoard(d, boards);
-    if (!r.errors.length) { const i = out.findIndex((b) => b.id === r.board.id && b.custom); if (i >= 0) out[i] = r.board; else out.push(r.board); }
+  const out = [];
+  for (const d of [...boards, ...savedBoards(), ...(project && Array.isArray(project.customBoards) ? project.customBoards : [])]) {
+    const r = checkBoard(d);
+    if (!r.errors.length) { const i = out.findIndex((b) => b.id === r.board.id); if (i >= 0) out[i] = r.board; else out.push(r.board); }
   }
   return out;
 }
-const board = () => { const l = allBoards(); return l.find((b) => b.id === project.board) || boards[0]; };
+// What the editor works with before a board is picked: no pins, nothing to build or download to.
+const NO_BOARD = Object.freeze({ id: '', name: 'No board yet', none: true, chip: '', network: [], oled: null, pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } });
+const board = () => (project.board && allBoards().find((b) => b.id === project.board)) || NO_BOARD;
 
 // ---------- dialogs: one set of manners for every popup ----------
 // Each popup (.modal) is filled and shown by its own function, so none of them agreed on what a dialog does.
@@ -415,7 +420,7 @@ function editInline(path, field, opts = {}) {
     : field === 'dest' && el.t !== 'LIB' ? tagItems()
     : (field === 'a' || field === 'b' || isSclOp(field)) && el.t !== 'LIB' ? tagItems().map((x) => ({ ...x, n: true })) // a number is just as likely: list tags only once the typing matches one
     : field === 'pre' || field === 'acc' ? [] : field === 'tag'
-    ? project.tags.flatMap((t) => [{ v: t.name, k: (t.type || 'BOOL') + (t.type === 'BOOL' || !t.type ? ' ' + t.kind : '') + (t.pin !== null && t.pin !== '' && t.pin !== undefined ? ` GPIO ${t.pin}` : '') }, ...(BOOL_MEMBERS[t.type] || []).map((m) => ({ v: `${t.name}.${m}`, k: `${t.type.toLowerCase()} bit` }))])
+    ? project.tags.flatMap((t) => [{ v: t.name, k: (t.type || 'BOOL') + (t.type === 'BOOL' || !t.type ? ' ' + t.kind : '') + (t.pin !== null && t.pin !== '' && t.pin !== undefined ? ` ${pinLabel(board(), t.pin)}` : '') }, ...(BOOL_MEMBERS[t.type] || []).map((m) => ({ v: `${t.name}.${m}`, k: `${t.type.toLowerCase()} bit` }))])
     : lrr ? lrr.man.functions.map((f) => ({ v: f.name, k: f.label || '' })) : TYPE_LIST.map((v) => ({ v, k: INSTR_NAMES[v] }));
   let items = [], hi = -1, typed = false;
   const drawSug = () => {
@@ -1631,12 +1636,22 @@ async function sendForces(quiet) {
 }
 
 // ---------- tags tab ----------
+// A tag put on a pin takes that pin's invert and pull-up from the board definition (an opto input that reads LOW when on),
+// so a board with quirks works without remembering them. The tag's own settings can still be changed afterwards.
+function setTagPin(tg, v) {
+  tg.pin = v === '' || v === null ? null : +v;
+  const p = tg.pin === null ? null : board().pins.find((x) => x.pin === tg.pin);
+  if (!p) return;
+  if (p.invert !== undefined || p.pull !== undefined || p.exp) tg.invert = !!p.invert;
+  if (tg.kind === 'input') tg.pull = p.pull || (p.exp ? 'none' : tg.pull);
+}
 function pinOptions(cur, kind, self) {
-  const pins = board().pins.filter((p) => kind === 'input' || p.caps === 'io');
+  const pins = board().pins.filter((p) => (kind === 'input' ? p.caps !== 'o' : p.caps !== 'i'));
   const usedBy = (n) => project.tags.find((t) => t !== self && t.kind !== 'memory' && t.pin !== null && t.pin !== '' && +t.pin === n);
   return `<option value="">no pin (virtual)</option>` + pins.map((p) => {
     const u = usedBy(p.pin);
-    return `<option value="${p.pin}" ${cur !== null && cur !== '' && cur !== undefined && +cur === p.pin ? 'selected' : ''}>GPIO ${p.pin}${p.warn ? ' (' + esc(p.warn) + ')' : ''}${u ? ' [used by ' + esc(u.name) + ']' : ''}</option>`;
+    const lbl = pinLabel(board(), p.pin), gp = p.name && !p.exp ? ` (GPIO ${p.pin})` : '';
+    return `<option value="${p.pin}" ${cur !== null && cur !== '' && cur !== undefined && +cur === p.pin ? 'selected' : ''}>${esc(lbl)}${gp}${p.warn ? ' (' + esc(p.warn) + ')' : ''}${u ? ' [used by ' + esc(u.name) + ']' : ''}</option>`;
   }).join('');
 }
 
@@ -1707,7 +1722,7 @@ function openNewTagsTable(tagNames) {
       if (tg.kind === 'memory') { tg.pin = null; tg.pull = 'none'; tg.invert = false; }
       else if (tg.kind === 'input' && tg.pull === 'none') tg.pull = 'up';
       else if (tg.kind === 'output') tg.pull = 'none';
-    } else if (f === 'pin') tg.pin = e.target.value === '' ? null : +e.target.value;
+    } else if (f === 'pin') setTagPin(tg, e.target.value);
     else if (f === 'pull') tg.pull = e.target.value;
     else if (f === 'invert') tg.invert = e.target.checked;
     persist();
@@ -1775,7 +1790,7 @@ function openNewTagDialog(tagName, hint, path) {
       if (tg.kind === 'memory') { tg.pin = null; tg.pull = 'none'; tg.invert = false; }
       else if (tg.kind === 'input' && tg.pull === 'none') tg.pull = 'up';
       else if (tg.kind === 'output') tg.pull = 'none';
-    } else if (f === 'pin') tg.pin = e.target.value === '' ? null : +e.target.value;
+    } else if (f === 'pin') setTagPin(tg, e.target.value);
     else if (f === 'pull') tg.pull = e.target.value;
     else if (f === 'invert') tg.invert = e.target.checked;
     persist();
@@ -2162,6 +2177,15 @@ function propLayout() {
   cards.forEach((c, i) => c.classList.toggle('hidden', names[i] !== propSec));
 }
 function openSection(name) { propSec = name; openDevice(); }
+// The network a board has comes from its definition only: never guessed from the chip.
+function netNote(b) {
+  if (b.none) return '<p class="small"><b>No board yet.</b> Pick or add one under Board to see its network.</p>';
+  const w = hasWifi(b), e = (b.network || []).includes('ethernet');
+  if (!w && !e) return `<p class="small"><b>This board's definition lists no network.</b> It is reached over USB only. If the board does have WiFi or Ethernet, add it to the definition with Edit board (Board section).</p>`;
+  if (!w) return `<p class="small"><b>This board's definition lists Ethernet only</b> (${esc(b.ethernet?.chip || '')}). It gets its address from your router over the cable. The WiFi settings below do nothing on it.</p>`;
+  if (e) return `<p class="small">This board has <b>Ethernet</b> (${esc(b.ethernet?.chip || '')}) and WiFi. With a cable plugged in at start it uses Ethernet; it joins WiFi only when the cable is not there or a WiFi login is set.</p>`;
+  return '';
+}
 function renderDevice() {
   const b = board();
   $('#tab-device').innerHTML = `
@@ -2175,6 +2199,7 @@ function renderDevice() {
       <p id="edStatus" class="small" aria-live="polite"></p>`}
 </div>
     <div class="card"><h3>Network</h3>
+      ${netNote(b)}
       <p class="muted small">How the board gets on a network. It can join your WiFi, make a hotspot of its own for a phone to join, or both. A board that has not joined any WiFi always makes its hotspot, so that is how you reach a brand new one: join <code>espLadder-xxxx</code> (password ladder123), set the device address (Connection) to 192.168.4.1, then fill this in. One Send writes both halves and restarts the board once.</p>
       ${(() => { const nt = project.net || {}; return `
       <h4 class="sub">Join your WiFi</h4>
@@ -3448,11 +3473,11 @@ async function offerRequires(b, { deliberate = true } = {}) {
 // A board from the registry goes where a pasted one goes: checked again here, kept on this computer and in the project.
 function installSharedBoard(board) {
   const { custom: _c, ...def } = board;
-  const r = checkBoard(def, boards);
+  const r = checkBoard(def);
   if (r.errors.length) { toast('That board did not pass the check: ' + r.errors[0]); return false; }
   const drop = (b) => b.id !== r.board.id;
   const mine = savedBoards().filter(drop); mine.push(def);
-  try { localStorage.setItem(BOARDS_KEY, JSON.stringify(mine)); } catch { /* storage may be blocked, the project keeps its own copy */ }
+  saveMyBoards(mine);
   snap();
   project.customBoards = (project.customBoards || []).filter(drop); project.customBoards.push(def);
   project.board = r.board.id;
@@ -3615,18 +3640,19 @@ function openUpdatePopup() {
     else { say('<p class="warn">The update did not finish. The reason is in the log below.</p>'); $('#upGo').disabled = false; $('#upCheck').disabled = false; $('#upAuto').disabled = false; }
   };
 }
-// editId: the id of a custom board to edit (its definition fills the box); without it the box is empty and a pasted board is added.
+// editId: the id of a board to edit (its definition fills the box); without it the box is empty and a pasted board is added.
+// Any board can be edited. Saving offers "This project only" (the default: the changed definition lives in this project file
+// and the boards on this computer are untouched) or "Save as a new board" (kept on this computer too, under a new name).
 function openAddBoard(editId) {
   const m = $('#fwModal');
-  const old = editId ? allBoards().find((b) => b.id === editId && b.custom) : null;
-  if (editId && !old) return toast('Only boards you added can be edited. The built in boards are fixed.');
-  const { custom: _c, ...oldDef } = old || {};
+  const old = editId ? allBoards().find((b) => b.id === editId) : null;
+  if (editId && !old) return toast('That board is not on this computer or in this project any more.');
   m.innerHTML = `<div class="dlbox" style="max-width:640px;width:92vw"><h3>${old ? 'Edit board: ' + esc(old.name) : 'Add a board'}</h3>
-    <p class="muted small">${old ? 'This is the definition of the board. Change what you need (pins, LED pin, name, PlatformIO settings) and press Save. The definition is kept on this computer and inside the project file.' : 'Ask your AI to write a board definition with the espladder-board-definition skill (give it the board\'s name or a link to its pinout), then paste the result here.'} <a href="#" id="abSkill">Need the skill?</a></p>
+    <p class="muted small">${old ? 'This is the definition of the board: pins, network, LED, expanders, build settings. Change what you need, then save it for this project only, or as a new board you can pick in other projects too.' : 'Ask your AI to write a board definition with the espladder-board-definition skill (give it the board\'s name or a link to its pinout), then paste the result here.'} <a href="#" id="abSkill">Need the skill?</a></p>
     <textarea id="abText" spellcheck="false" placeholder='{ "format": "espladder-board", ... }' style="width:100%;height:${old ? 340 : 230}px;font:12px ui-monospace,Menlo,Consolas,monospace"></textarea>
     <div id="abErr" class="small" style="color:var(--bad);white-space:pre-wrap;margin-top:6px"></div>
-    <div class="row"><button class="primary" id="abAdd">${old ? 'Save board' : 'Add board'}</button>${old ? '' : '<button id="abBrowse" title="Boards other people have shared, ready to add">Browse shared boards...</button>'}<button id="abClose">Close</button></div></div>`;
-  if (old) $('#abText').value = JSON.stringify(oldDef, null, 2);
+    <div class="row">${old ? '<button class="primary" id="abAdd" title="The changed board is kept inside this project file. Other projects keep the board as it was.">Save for this project only</button><button id="abNew" title="Keep it on this computer too, under a new name, to pick in other projects">Save as a new board...</button>' : '<button class="primary" id="abAdd">Add board</button><button id="abBrowse" title="Boards other people have shared, ready to add">Browse shared boards...</button>'}<button id="abClose">Close</button></div></div>`;
+  if (old) $('#abText').value = JSON.stringify(boardSource(old), null, 2);
   m.classList.remove('hidden');
   const close = () => { m.classList.add('hidden'); m.innerHTML = ''; m.onmousedown = null; document.removeEventListener('keydown', key, true); };
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
@@ -3635,21 +3661,44 @@ function openAddBoard(editId) {
   $('#abClose').onclick = close;
   if ($('#abBrowse')) $('#abBrowse').onclick = async () => { helper = helper || await helperEnv(); close(); browseShared('board', () => openAddBoard()); };
   $('#abSkill').onclick = (e) => { e.preventDefault(); close(); openSkillPopup('espladder-board-definition'); };
-  $('#abAdd').onclick = () => {
+  const read = () => {
     let def;
-    try { def = JSON.parse($('#abText').value.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (er) { $('#abErr').textContent = `That is not valid JSON: ${er.message}`; return; }
-    const r = checkBoard(def, boards);
-    if (r.errors.length) { $('#abErr').textContent = r.errors.map((x) => '- ' + x).join('\n'); return; }
-    // changing the id of a board must not land on another board of yours
-    if (old && r.board.id !== old.id && allBoards().some((b) => b.id === r.board.id)) { $('#abErr').textContent = `- "id" ${r.board.id} is already one of your boards, pick another`; return; }
-    const drop = (b) => b.id !== r.board.id && !(old && b.id === old.id);
-    const mine = savedBoards().filter(drop); mine.push(def);
-    try { localStorage.setItem(BOARDS_KEY, JSON.stringify(mine)); } catch { /* storage may be blocked, the project keeps its own copy */ }
+    try { def = JSON.parse($('#abText').value.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (er) { $('#abErr').textContent = `That is not valid JSON: ${er.message}`; return null; }
+    const r = checkBoard(def);
+    if (r.errors.length) { $('#abErr').textContent = r.errors.map((x) => '- ' + x).join('\n'); return null; }
+    return { def, r };
+  };
+  // where: 'project' (this project only) or 'mine' (on this computer and in this project)
+  const save = (def, r, where) => {
+    const drop = (b) => b && b.id !== r.board.id && !(old && where === 'project' && b.id === old.id);
+    if (where === 'mine') { const mine = savedBoards().filter((b) => b && b.id !== r.board.id); mine.push(def); saveMyBoards(mine); }
     snap();
     project.customBoards = (project.customBoards || []).filter(drop); project.customBoards.push(def);
     project.board = r.board.id;
-    close(); changed(); toast(old ? `Saved ${r.board.name}. Check the pin assignments in Controller Tags.` : `Added ${r.board.name}. Check the pin assignments in Controller Tags.`);
+    close(); changed();
+    toast(`${old ? 'Saved' : 'Added'} ${r.board.name}${where === 'project' && old ? ' for this project' : ''}. Check the pin assignments in Controller Tags.`);
     offerRequires(board());
+  };
+  $('#abAdd').onclick = () => {
+    const x = read(); if (!x) return;
+    // changing the id of a board must not land on another board
+    if (old && x.r.board.id !== old.id && allBoards().some((b) => b.id === x.r.board.id)) { $('#abErr').textContent = `- "id" ${x.r.board.id} is already a board, pick another`; return; }
+    save(x.def, x.r, old ? 'project' : 'mine');
+  };
+  if ($('#abNew')) $('#abNew').onclick = async () => {
+    const x = read(); if (!x) return;
+    let { def, r } = x;
+    if (r.board.id === old.id || allBoards().some((b) => b.id === r.board.id)) {
+      const name = await askDialog({ title: 'Save as a new board', text: 'A new board needs a name of its own. It is kept on this computer and can be picked in any project.', input: { label: 'Name', value: `${def.name} (copy)` }, ok: 'Save' });
+      if (name === null || !name.trim()) return;
+      let id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'my_board';
+      if (id.length < 3) id = (id + '_board').slice(0, 40);
+      for (let n = 2; allBoards().some((b) => b.id === id); n++) id = `${id.replace(/_\d+$/, '')}_${n}`.slice(0, 40);
+      def = { ...def, id, name: name.trim().slice(0, 80) };
+      r = checkBoard(def);
+      if (r.errors.length) { $('#abErr').textContent = r.errors.map((e) => '- ' + e).join('\n'); return; }
+    }
+    save(def, r, 'mine');
   };
   $('#abText').focus();
 }
@@ -3863,8 +3912,13 @@ function simLibCall(instIx, fnIx, args) {
 function syncTop() {
   $('#projName').textContent = (project.name || 'New project') + (project.recovered ? ' (recovered)' : '');
   renderRecBanner();
-  $('#boardSel').innerHTML = allBoards().map((b) => `<option value="${b.id}" ${b.id === project.board ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
-  $('#btnEditBoard').disabled = !board().custom;
+  const bl = allBoards(), missing = project.board && !bl.some((b) => b.id === project.board);
+  $('#boardSel').innerHTML = (board().none ? `<option value="" selected>${missing ? esc(project.board) + ' (not on this computer)' : 'No board yet'}</option>` : '') +
+    bl.map((b) => `<option value="${b.id}" ${b.id === project.board ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+  $('#boardNone').classList.toggle('hidden', !board().none);
+  $('#btnEditBoard').disabled = !!board().none;
+  $('#btnDownload').disabled = !!board().none;
+  $('#btnDownload').title = board().none ? 'Pick or add a board first (Controller Properties, Board)' : 'Compile and send the program to the ESP32';
   $('#modeSeg').value = mode;
   document.body.dataset.tab = tab;
   renderProgBar();
@@ -4646,7 +4700,7 @@ function renderSide() {
   const libs = project.libs || [];
   $('#treeLibs').innerHTML = libs.length ? libs.map((l, i) => `<div class="treeitem link" role="button" tabindex="0" data-go="libview" data-lib="${i}" title="Open ${esc(l.name)}: settings, functions and the library code">${esc(l.name)}</div>`).join('') : '<div class="treeitem">none added</div>';
   const phys = project.tags.filter((t) => (t.type || 'BOOL') === 'BOOL' && t.kind !== 'memory');
-  const row = (t) => `<div class="treeitem link" role="button" tabindex="0" data-go="tags" title="${esc(t.kind)} on GPIO ${esc(t.pin)}">${esc(t.name)} <small>GPIO ${esc(t.pin)}</small></div>`;
+  const row = (t) => `<div class="treeitem link" role="button" tabindex="0" data-go="tags" title="${esc(t.kind)} on ${esc(pinLabel(b, t.pin))}">${esc(t.name)} <small>${esc(pinLabel(b, t.pin))}</small></div>`;
   const ins = phys.filter((t) => t.kind === 'input'), outs = phys.filter((t) => t.kind === 'output');
   $('#treeIO').innerHTML = `<div class="treegrp board" title="${esc(b.name)}">${esc(b.name)}</div><div class="treegrp">Inputs (${ins.length})</div>${ins.map(row).join('')}<div class="treegrp">Outputs (${outs.length})</div>${outs.map(row).join('')}`;
 }
@@ -4762,13 +4816,12 @@ function onProgBarMenu(e) {
 
 // ---------- boot ----------
 async function init() {
-  boards = window.__BOARDS__ || (await (await fetch('boards.json')).json()).boards;
+  boards = Array.isArray(window.__BOARDS__) ? window.__BOARDS__ : [];  // no built in boards
   try { project = JSON.parse(localStorage.getItem(STORE) || 'null'); } catch { project = null; }
   const hadSaved = !!project && project.format === 'esp32-ladder';
-  if (!project || project.format !== 'esp32-ladder') project = emptyProject(boards[0]);
+  if (!project || project.format !== 'esp32-ladder') project = emptyProject(null);
   else adopt(project);
-  if (!allBoards().some((b) => b.id === project.board)) project.board = boards[0].id;
-  setBeforeBuild(async () => { const b = board(); if (b.custom) await boardApply(b); });
+  setBeforeBuild(async () => { const b = board(); if (b.none) throw new Error('No board picked yet: pick or add one in Controller Properties, Board'); await boardApply(b); });
 
   trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist() });
   trendUI.init();
@@ -4777,8 +4830,9 @@ async function init() {
   $('#projName').addEventListener('click', renameProject);
   initMenuBar();
   $('#recBanner').addEventListener('click', (e) => { if (e.target.closest('#recOk')) { snap(); delete project.recovered; persist(); renderAll(); } });
-  $('#boardSel').addEventListener('change', (e) => { snap(); project.board = e.target.value; changed(); toast('Board changed. Check the pin assignments in Controller Tags.'); offerRequires(board()); });
+  $('#boardSel').addEventListener('change', (e) => { if (!e.target.value) return; snap(); project.board = e.target.value; changed(); toast('Board changed. Check the pin assignments in Controller Tags.'); offerRequires(board()); });
   $('#btnAddBoard').addEventListener('click', () => openAddBoard());
+  $('#btnBrowseBoard').addEventListener('click', async () => { helper = helper || await helperEnv(); browseShared('board', () => openDevice()); });
   $('#btnEditBoard').addEventListener('click', () => openAddBoard(project.board));
   $('#btnBoardSkill').addEventListener('click', () => openSkillPopup('espladder-board-definition'));
   $('#modeSeg').addEventListener('change', (e) => setMode(e.target.value));

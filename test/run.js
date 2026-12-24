@@ -17,7 +17,8 @@ import { buildMqttMap, validTopic, strayBraces, expandWords, topicFull, mqttConn
 import { embedHeader, EMPTY_EMBED_HEADER } from '../editor/js/exportcpp.js';
 import { checkNet, netText, addrText, wifiText } from '../editor/js/netcfg.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const boards = JSON.parse(fs.readFileSync(path.join(here, '../editor/boards.json'), 'utf8')).boards;
+// espLadder has no built in boards; these test boards stand in for real ones (checked like a pasted definition)
+const boards = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards.map((d) => checkBoard(d).board);
 let fails = 0, passes = 0;
 const ok = (c, msg) => { if (c) passes++; else { fails++; console.log('FAIL', msg); } };
 
@@ -597,6 +598,29 @@ function crossCheck(name, proj, vectors, hooks) {
 
 
 // ---- pulse, analog and PWM/DAC libraries ----
+// ---- I2C expander pins (board definition "expanders"): the firmware register work, against a fake bus ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'exp-'));
+  const exe = path.join(d, 'expander_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'expander_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'expander core compiles without warnings: ' + b.stderr.slice(0, 400));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const part = (h) => out.split('-- ' + h + '\n')[1].split('\n--')[0].trim().split('\n');
+    const begin = part('begin');
+    ok(begin.includes('W 32 3 240') && begin.includes('W 32 2 0'), 'TCA9554: pins 0-3 outputs, the rest inputs, no polarity inversion');
+    ok(begin.includes('W 34 10 0') && begin.includes('W 34 12 1 0') && begin.includes('W 34 0 255 253'), 'MCP23017: IOCON, pull-up on pin 0, pin 9 an output');
+    ok(begin.includes('W 35 6 255 254'), 'TCA9555: pin 8 is an output (second port)');
+    ok(begin.includes('W 33 254'), 'PCF8574: inputs are written high, the output starts low');
+    ok(part('set and flush').join('|') === 'W 32 1 10|W 33 255|W 34 20 0 2|W 35 2 0 1', 'outputs go out in one write per expander');
+    ok(!out.includes('-- flush again, nothing changed\nW'), 'nothing is written when no output changed');
+    ok(part('read').join('|') === 'R 32 0 1|R 33 -1 1|R 34 18 2|R 35 0 2|get 1 1 1 0', 'inputs are read once per expander and found by pin number');
+    ok(part('one output changes').join('|') === 'W 32 1 8', 'only the expander whose output changed is written');
+    ok(part('reset keeps levels, begin rewrites them').includes('W 32 1 8'), 'a new program (bumpless) keeps the output levels');
+    ok(part('a pin that is not on an expander is ignored').join('|') === 'get 0', 'a GPIO number is not an expander pin');
+    ok(/ok 0\nW 32 1 0\nok 1/.test(out), 'a failed write is retried at the next flush');
+  }
+}
 {
   const { PulseSim, ioxScale, ioxDuty } = await import('../editor/js/ioext.js');
   const { PULSE_MANIFEST, AIN_MANIFEST, AOUT_MANIFEST, newLibInstance, newLibElement } = await import('../editor/js/libs.js');
@@ -793,7 +817,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(!flattenBranches(p), 'flattening twice changes nothing');
 }
 {
-  const bl = JSON.parse(fs.readFileSync(new URL('../editor/boards.json', import.meta.url))).boards;
+  const bl = boards;
   ok(bl.length >= 6, 'all boards are listed');
   for (const bd of bl) {
     const pj = newProject(bd);
@@ -806,34 +830,110 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(compileProject(po, nb).errors.some((e) => /no OLED/.test(e.msg)), 'OLED library is refused on a board without a screen');
 }
 {
-  const bl = JSON.parse(fs.readFileSync(new URL('../editor/boards.json', import.meta.url))).boards;
-  const def = { format: 'espladder-board', id: 'my_s3_board', name: 'My S3 board', pioEnv: 'my_s3_board', chip: 'ESP32-S3', led: 2, stopPin: 4,
-    oled: { sda: 8, scl: 9, rst: 10, vext: 11 }, pins: [{ pin: 0, caps: 'io', warn: 'BOOT' }, { pin: 2, caps: 'io' }, { pin: 4, caps: 'io' }, { pin: 8, caps: 'io' }, { pin: 9, caps: 'io' }, { pin: 10, caps: 'io' }, { pin: 11, caps: 'io' }],
+  const bl = boards;
+  const def = { format: 'espladder-board', id: 'my_s3_board', name: 'My S3 board', chip: 'ESP32-S3', led: 2, network: ['wifi'],
+    oled: { sda: 8, scl: 9, rst: 10, power: 11 }, pins: [{ pin: 0, caps: 'io', warn: 'BOOT' }, { pin: 2, caps: 'io' }, { pin: 4, caps: 'io' }, { pin: 5, caps: 'io' }, { pin: 6, caps: 'io' }, { pin: 7, caps: 'io' }],
     reserved: [{ pin: 26, why: 'Flash' }], pio: { board: 'esp32-s3-devkitc-1', flags: ['-DARDUINO_USB_CDC_ON_BOOT=1'], extra: ['board_build.partitions = default_8MB.csv'] } };
-  const good = checkBoard(def, bl);
-  ok(good.errors.length === 0 && good.board.custom, 'a good pasted board is accepted');
+  const good = checkBoard(def);
+  ok(good.errors.length === 0 && good.board.pioEnv === 'my_s3_board', 'a good pasted board is accepted, its env is its id: ' + good.errors);
   const hdr = boardHeader(good.board), ini = boardIni(good.board);
-  ok(/BOARD_HAS_OLED 1/.test(hdr) && /VEXT_PIN 11/.test(hdr) && /LED_PIN 2/.test(hdr), 'board header has the pins');
-  ok(/\[env:my_s3_board\]/.test(ini) && /-DBOARD_CUSTOM/.test(ini) && /default_8MB/.test(ini), 'ini section has env, flag and extra line');
-  const bad = (m) => checkBoard(m(JSON.parse(JSON.stringify(def))), bl).errors.length > 0;
-  ok(bad((d) => { d.id = 'heltec_wifi_kit_32_v3'; return d; }), 'built in id is refused');
+  ok(/BOARD_HAS_OLED 1/.test(hdr) && /OLED_POWER_PIN 11/.test(hdr) && /LED_PIN 2/.test(hdr) && /BOARD_NET_WIFI 1/.test(hdr) && /BOARD_NET_ETH 0/.test(hdr), 'board header has the pins and the network');
+  ok(/\[env:my_s3_board\]/.test(ini) && /-DARDUINO_USB_CDC_ON_BOOT=1/.test(ini) && /default_8MB/.test(ini) && !/BOARD_CUSTOM/.test(ini), 'ini section has env, flag and extra line');
+  const bad = (m) => checkBoard(m(JSON.parse(JSON.stringify(def)))).errors.length > 0;
+  ok(!bad((d) => { d.id = 'heltec_wifi_kit_32_v3'; return d; }), 'no id is taken by a built in board (there are none)');
   ok(bad((d) => { d.pio.flags = ['-DX; rm -rf /']; return d; }), 'unsafe flag is refused');
   ok(bad((d) => { d.pio.extra = ['lib_deps = evil']; return d; }), 'unsafe ini key is refused');
+  ok(bad((d) => { delete d.pio; return d; }), 'a board without build settings is refused');
+  ok(bad((d) => { d.pio.platform = 'https://evil.example/p.zip'; return d; }) && !bad((d) => { d.pio.platform = 'espressif32@6.9.0'; return d; }), 'pio.platform: only espressif32 or a pioarduino release');
   ok(bad((d) => { d.led = 30; return d; }), 'LED pin must be in the pin list');
   ok(bad((d) => { d.format = 'x'; return d; }), 'wrong format is refused');
-  ok(checkBoard(good.board, bl).errors.length === 0, 'a cleaned board passes the check again (the build hook sends it to the helper)');
+  ok(checkBoard(good.board).errors.length === 0, 'a cleaned board passes the check again (the build hook sends it to the helper)');
   const cb = good.board, pj = newProject(cb);
   ok(compileProject(pj, cb).ok, 'example project compiles on a pasted board');
   // no plain LED: "led" can be left out, and the header then has no LED_PIN
   const noLed = JSON.parse(JSON.stringify(def)); delete noLed.led; delete noLed.stopPin;
-  const nl = checkBoard(noLed, bl);
+  const nl = checkBoard(noLed);
   ok(nl.errors.length === 0 && !('led' in nl.board), 'a board with no LED is accepted and keeps no led');
   ok(!/LED_PIN/.test(boardHeader(nl.board)), 'a board with no LED has no LED_PIN in its header');
-  ok(checkBoard(nl.board, bl).errors.length === 0, 'a cleaned board with no LED passes the check again');
-  ok(checkBoard({ ...noLed, led: 99 }, bl).errors.length > 0, 'a bad led value is still refused');
+  ok(checkBoard(nl.board).errors.length === 0, 'a cleaned board with no LED passes the check again');
+  ok(checkBoard({ ...noLed, led: 99 }).errors.length > 0, 'a bad led value is still refused');
   const ep = emptyProject(nl.board);
   ok(ep.tags.length === 0 && ep.programs[0].rungs.length === 1 && ep.programs[0].rungs[0].elements.length === 0 && ep.board === nl.board.id, 'a new project is blank, even on a board with no LED');
   ok(compileProject(ep, nl.board).ok, 'a blank project compiles on a board with no LED');
+}
+// ---- generic board features: every one optional, nothing on by default, nothing guessed ----
+{
+  const { pinLabel, expPin, hasWifi, hasEthernet, boardSource } = await import('../editor/js/boardcheck.js');
+  const base = { format: 'espladder-board', id: 'feat_board', name: 'Feature board', chip: 'ESP32-S3', pins: [{ pin: 4, caps: 'i', name: 'DI1', invert: true, pull: 'up' }, { pin: 5, caps: 'o', name: 'DO1' }, { pin: 6, caps: 'io' }], reserved: [], pio: { board: 'esp32-s3-devkitc-1' } };
+  const ck = (extra) => checkBoard({ ...JSON.parse(JSON.stringify(base)), ...extra });
+  const plain = ck({});
+  ok(plain.errors.length === 0 && plain.board.network.length === 0 && !hasWifi(plain.board), 'no "network" means no network: nothing is guessed from the chip');
+  ok(/BOARD_NET_WIFI 0/.test(boardHeader(plain.board)) && /BOARD_NET_ETH 0/.test(boardHeader(plain.board)) && /BOARD_EXP_COUNT 0/.test(boardHeader(plain.board)) && !/LED_PIN|STATUS_RGB|BATTERY/.test(boardHeader(plain.board)), 'a plain board has none of the optional features in its header');
+  ok(plain.board.pins[0].invert === true && plain.board.pins[0].pull === 'up' && plain.board.pins[0].name === 'DI1' && plain.board.pins[1].caps === 'o', 'pins keep name, invert, pull and output only');
+  ok(ck({ network: ['wifi'] }).board.network.join() === 'wifi' && ck({ network: ['ethernet', 'wifi'], ethernet: { chip: 'w5500', cs: 10, sck: 11, miso: 12, mosi: 13 } }).board.network.join() === 'wifi,ethernet', 'network lists wifi and ethernet');
+  ok(ck({ network: ['lora'] }).errors.length > 0 && ck({ network: 'wifi' }).errors.length > 0, 'network: unknown or not a list is refused');
+  ok(ck({ chip: 'ESP32-H2', network: ['wifi'] }).errors.some((e) => /no WiFi radio/.test(e)), 'wifi on a chip with no WiFi radio is refused');
+  ok(ck({ network: ['ethernet'] }).errors.length > 0, 'ethernet needs its chip and pins');
+  ok(ck({ network: ['ethernet'], ethernet: { chip: 'w5500', cs: 4, sck: 11, miso: 12, mosi: 13 } }).errors.some((e) => /also in "pins"/.test(e)), 'an Ethernet pin cannot also be offered for tags');
+  ok(ck({ network: ['ethernet'], ethernet: { chip: 'lan8720', mdc: 23, mdio: 18, clock: 'gpio17_out' } }).errors.some((e) => /ESP32 chip/.test(e)), 'lan8720 only on the ESP32');
+  const lan = checkBoard({ ...base, chip: 'ESP32', network: ['ethernet'], ethernet: { chip: 'lan8720', mdc: 23, mdio: 18, power: 12, clock: 'gpio17_out' } });
+  ok(lan.errors.length === 0 && /ETH_LAN8720 1/.test(boardHeader(lan.board)) && /ETH_CLK ETH_CLOCK_GPIO17_OUT/.test(boardHeader(lan.board)) && /ETH_POWER 12/.test(boardHeader(lan.board)), 'lan8720 header');
+  const w = ck({ network: ['ethernet'], ethernet: { chip: 'w5500', cs: 10, sck: 11, miso: 12, mosi: 13, int: 14 } });
+  ok(w.errors.length === 0 && hasEthernet(w.board) && /ETH_W5500 1/.test(boardHeader(w.board)) && /ETH_INT 14/.test(boardHeader(w.board)) && /ETH_RST -1/.test(boardHeader(w.board)), 'w5500 header, optional pins -1');
+  ok(ck({ ethernet: { chip: 'w5500', cs: 10, sck: 11, miso: 12, mosi: 13 } }).errors.some((e) => /does not list ethernet/.test(e)), 'ethernet pins without ethernet in network is refused');
+  const rgb = ck({ led: { pin: 38, type: 'rgb' } });
+  ok(rgb.errors.length === 0 && /STATUS_RGB_PIN 38/.test(boardHeader(rgb.board)) && !/LED_PIN/.test(boardHeader(rgb.board)), 'an RGB status LED');
+  ok(ck({ led: 6 }).errors.length === 0 && ck({ led: { pin: 6, type: 'plain' } }).board.led === 6 && ck({ led: { pin: 6, type: 'x' } }).errors.length > 0, 'a plain status LED, two ways');
+  const bat = ck({ battery: { pin: 1, ratio: 2, enable: 37, enableLevel: 0 } });
+  ok(bat.errors.length === 0 && /BATTERY_PIN 1/.test(boardHeader(bat.board)) && /BATTERY_RATIO 2\.0f/.test(boardHeader(bat.board)) && /BATTERY_EN_PIN 37/.test(boardHeader(bat.board)) && /BATTERY_EN_LEVEL 0/.test(boardHeader(bat.board)), 'battery sense header (a whole number ratio is still a float)');
+  ok(/BATTERY_RATIO 4\.9f/.test(boardHeader(ck({ battery: { pin: 1, ratio: 4.9 } }).board)) && !/BATTERY_EN/.test(boardHeader(ck({ battery: { pin: 1, ratio: 4.9 } }).board)), 'battery with no enable pin');
+  ok(ck({ battery: { pin: 1, ratio: 100 } }).errors.length > 0 && ck({ battery: { pin: 1 } }).errors.length > 0, 'battery ratio is checked');
+  const oled = ck({ oled: { sda: 17, scl: 18 } });
+  ok(oled.errors.length === 0 && /OLED_RST U8X8_PIN_NONE/.test(boardHeader(oled.board)) && /U8g2/.test(boardIni(oled.board)), 'an OLED with no reset pin');
+  // expanders
+  const exp = { i2c: { sda: 42, scl: 41 }, expanders: [{ chip: 'tca9554', address: 32, pins: [{ pin: 0, caps: 'o', name: 'RELAY1' }, { pin: 1, caps: 'o' }] }, { chip: 'mcp23017', address: 33, pins: [{ pin: 15, caps: 'i', pull: 'up', invert: true }] }] };
+  const x = ck(exp);
+  ok(x.errors.length === 0, 'a board with two expanders is accepted: ' + x.errors);
+  ok(x.board.pins.some((p) => p.pin === 64 && p.exp && p.name === 'RELAY1') && x.board.pins.some((p) => p.pin === 65 && p.exp) && x.board.pins.some((p) => p.pin === expPin(1, 15) && p.pull === 'up'), 'expander pins become pins 64 + 16 x expander + pin');
+  ok(pinLabel(x.board, 64) === 'RELAY1' && pinLabel(x.board, 65) === 'X1.1' && pinLabel(x.board, 6) === 'GPIO 6' && pinLabel(x.board, 4) === 'DI1', 'pins are shown by name, else GPIO n or Xk.j');
+  ok(/BOARD_EXP_COUNT 2/.test(boardHeader(x.board)) && /BOARD_EXPANDERS \{ \{ EXP_TCA9554, 32 \}, \{ EXP_MCP23017, 33 \} \}/.test(boardHeader(x.board)) && /BOARD_I2C_SDA 42/.test(boardHeader(x.board)), 'expander header');
+  ok(checkBoard(x.board).errors.length === 0 && checkBoard(x.board).board.pins.length === x.board.pins.length, 'a cleaned board with expanders checks again to the same pins');
+  ok(!JSON.stringify(boardSource(x.board).pins).includes('"exp"') && !('pioEnv' in boardSource(x.board)), 'the Edit box shows the definition as written');
+  ok(ck({ expanders: exp.expanders }).errors.some((e) => /"i2c"/.test(e)), 'expanders need the i2c pins');
+  ok(ck({ ...exp, expanders: [{ ...exp.expanders[0], chip: 'tca9554', pins: [{ pin: 8, caps: 'o' }] }] }).errors.length > 0, 'a pin past the end of the expander is refused');
+  ok(ck({ ...exp, expanders: [{ ...exp.expanders[0], pins: [{ pin: 0, caps: 'i', pull: 'up' }] }] }).errors.some((e) => /no pull resistors/.test(e)), 'pull-up only on chips that have one');
+  ok(ck({ ...exp, expanders: [exp.expanders[0], { ...exp.expanders[1], address: 32 }] }).errors.some((e) => /address 32/.test(e)), 'two expanders on one address is refused');
+  ok(ck({ ...exp, i2c: { sda: 4, scl: 41 } }).errors.some((e) => /also in "pins"/.test(e)), 'the i2c pins cannot be tag pins');
+  ok(ck({ ...exp, oled: { sda: 8, scl: 9 } }).errors.some((e) => /same I2C pins/.test(e)) && ck({ ...exp, oled: { sda: 42, scl: 41 } }).errors.length === 0, 'the OLED shares the expander bus');
+  ok(ck({ i2c: { sda: 42, scl: 41 } }).errors.some((e) => /no "expanders"/.test(e)), 'i2c without expanders is refused');
+  ok(checkBoard({ ...base, pins: [], ...exp }).errors.length === 0, 'a board whose only pins are on expanders is fine');
+  // the compiler and the pins
+  const xb = x.board, pj = emptyProject(xb);
+  pj.tags = [{ name: 'Relay', type: 'BOOL', kind: 'output', pin: 64, pull: 'none', invert: false }, { name: 'Sw', type: 'BOOL', kind: 'input', pin: expPin(1, 15), pull: 'up', invert: true }, { name: 'In1', type: 'BOOL', kind: 'input', pin: 4, pull: 'up', invert: true }];
+  pj.programs[0].rungs = [{ comment: '', elements: [{ t: 'XIC', tag: 'Sw' }, { t: 'XIC', tag: 'In1' }, { t: 'OTE', tag: 'Relay' }] }];
+  const cr = compileProject(pj, xb);
+  ok(cr.ok && cr.warnings.length === 0, 'a program on expander pins compiles: ' + JSON.stringify(cr.errors.concat(cr.warnings)));
+  const pkg = parsePackage(cr.bytes);
+  ok(pkg.outputs.some((o) => o.pin === 64) && pkg.inputs.some((i) => i.pin === 79 + 16 && i.mode === 1 && i.invert === 1), 'expander pins go to the board by their number, with pull-up and invert');
+  const pj2 = JSON.parse(JSON.stringify(pj)); pj2.tags[0].kind = 'input';
+  ok(compileProject(pj2, xb).errors.some((e) => /RELAY1 \(Relay\) is output only/.test(e.msg)), 'an output only pin cannot be an input, and the error names the pin');
+  const pj3 = JSON.parse(JSON.stringify(pj)); pj3.tags[1].pin = 65; pj3.tags[1].kind = 'output'; pj3.tags.push({ name: 'Ex', type: 'BOOL', kind: 'input', pin: 65 + 0, pull: 'none' });
+  ok(compileProject(pj3, xb).errors.length > 0, 'one expander pin used twice is refused');
+  const pj4 = JSON.parse(JSON.stringify(pj)); pj4.tags = [{ name: 'Sw', type: 'BOOL', kind: 'input', pin: 64, pull: 'up' }]; pj4.programs[0].rungs = [{ comment: '', elements: [{ t: 'XIC', tag: 'Sw' }, { t: 'OTE', tag: 'M' }] }]; pj4.tags.push({ name: 'M', type: 'BOOL', kind: 'memory', pin: null });
+  xb.pins.find((p) => p.pin === 64).caps = 'io';
+  ok(compileProject(pj4, xb).warnings.some((w) => /tca9554, which has no internal pull-up/.test(w.msg)), 'a pull-up on an expander without one is a warning');
+  xb.pins.find((p) => p.pin === 64).caps = 'o';
+  // battery device tag on a board with no battery sense
+  const pj5 = emptyProject(plain.board); pj5.tags = [{ name: 'Bat', type: 'REAL', kind: 'device', src: 12 }];
+  ok(compileProject(pj5, plain.board).warnings.some((w) => /no battery sense/.test(w.msg)) && !compileProject(pj5, bat.board).warnings.some((w) => /no battery sense/.test(w.msg)), 'the battery device tag warns on a board with no battery sense');
+  // the pulse, analog and PWM libraries need a real GPIO
+  const pj6 = emptyProject(xb); pj6.libs = [{ name: 'pulse1', id: 'pulse', settings: { pin: 64 } }];
+  ok(compileProject(pj6, xb).errors.some((e) => /expander pin/.test(e.msg)), 'the pulse library refuses an expander pin');
+  // no board picked: editing and simulating still work
+  const none = { id: '', name: 'No board yet', none: true, chip: '', network: [], oled: null, pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } };
+  const np = newProject(none);
+  ok(np.board === '' && np.tags.every((t) => t.pin === null) && compileProject(np, none).ok, 'with no board the example has no pins and still compiles (Simulate works)');
+  ok(compileProject({ ...emptyProject(none), libs: [{ name: 'oled', id: 'oled', settings: {} }] }, none).errors.every((e) => !/no OLED/.test(e.msg)), 'with no board the OLED library is not refused yet');
 }
 {
   const hb = new Uint8Array(32);
@@ -1300,7 +1400,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const scanTask = fw.slice(fw.indexOf('static void ladderTask'), fw.indexOf('// ---------- web API'));
     const before = scanTask.indexOf('lvm_apply_forces'), run = scanTask.indexOf('lvm_scan(&prog');
     const after = scanTask.indexOf('lvm_apply_forces', run);
-    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('digitalWrite(prog.out'),
+    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('ioWrite(prog.out'),
       'firmware: forces are applied after the inputs are read and again before the outputs are written');
     ok(/server\.on\("\/api\/force", HTTP_GET/.test(fw) && /server\.on\("\/api\/force", HTTP_POST/.test(fw), 'firmware: /api/force is served');
     ok(/loadStoredForces\(\);/.test(fw) && /LittleFS\.open\(FORCE_PATH, "w"\)/.test(fw), 'firmware: the force list is stored and read back, so it survives a power cycle');
@@ -2041,7 +2141,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(list.entries.length === 2 && !('sha256' in list.entries[0]), 'the client lists the verified entries');
   const got = await cl.fetchEntry('library', 'dht', o());
   ok(got.data.id === 'dht' && got.tier === 'manifest', 'a library is fetched and re-checked');
-  ok((await cl.fetchEntry('board', 'test_board_one', o())).data.custom === true, 'a board is fetched and cleaned by checkBoard');
+  ok((await cl.fetchEntry('board', 'test_board_one', o())).data.pioEnv === 'test_board_one', 'a board is fetched and cleaned by checkBoard');
   const refused = async (p, what, why) => { let e = null; try { await p; } catch (x) { e = x; } ok(e && e.message.includes(what), `${why} (got ${e && e.message})`); };
   await refused(cl.listRegistry(o({ pubkey: '' })), 'not set up', 'with no key in the app the registry is off');
   await refused(cl.listRegistry(o({ base: '' })), 'not set up', 'with no address the registry is off');
@@ -2118,7 +2218,7 @@ function crossCheck(name, proj, vectors, hooks) {
 {
   const { versionAtLeast, unmetRequires, planRequires, requiredSettings } = await import('../editor/js/requires.js');
   const reg = await import('../tools/registry.mjs');
-  const bl = JSON.parse(fs.readFileSync(new URL('../editor/boards.json', import.meta.url))).boards;
+  const bl = boards;
   const base = { format: 'espladder-board', id: 'relay_board', name: 'Relay board', pioEnv: 'relay_board', chip: 'ESP32-S3', led: 2, pins: [{ pin: 2, caps: 'io' }], reserved: [], pio: { board: 'esp32dev' } };
   const withReq = (requires) => checkBoard({ ...base, requires }, bl);
   ok(checkBoard(base, bl).board.requires === undefined, 'a board with no requires keeps none');

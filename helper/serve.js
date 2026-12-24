@@ -41,15 +41,14 @@ const registryState = () => {
 };
 let registryMem = 0;
 
-const boards = () => JSON.parse(fs.readFileSync(path.join(EDITOR, 'boards.json'), 'utf8')).boards;
-// built in envs plus the one written from a pasted board definition (the section between BOARD-BEGIN and BOARD-END)
+// There are no built in boards: the only env is the one written from the picked board's definition (between BOARD-BEGIN and BOARD-END)
 const allowedEnvs = () => {
-  const s = new Set(boards().map((b) => b.pioEnv));
+  const s = new Set();
   try { for (const m of fs.readFileSync(path.join(FIRMWARE, 'platformio.ini'), 'utf8').matchAll(/^\[env:([A-Za-z0-9_]+)\]/gm)) s.add(m[1]); } catch { /* no ini */ }
   return s;
 };
 function applyBoard(def) {
-  const r = checkBoard(def, boards());
+  const r = checkBoard(def);
   if (r.errors.length) throw new Error(r.errors.join('; '));
   fs.writeFileSync(path.join(FIRMWARE, 'include', 'board_custom.h'), boardHeader(r.board));
   const ini = path.join(FIRMWARE, 'platformio.ini');
@@ -340,7 +339,7 @@ const server = http.createServer(async (req, res) => {
     // ---------- shared registry (helper/registry.mjs): read only, everything returned has been signature and hash checked ----------
     if (url.pathname === '/api/registry/list' || url.pathname === '/api/registry/entry') {
       try {
-        const o = { state: registryState(), builtinBoards: boards() };
+        const o = { state: registryState() };
         if (url.pathname === '/api/registry/list') return json(res, 200, await listRegistry(o));
         const r = await fetchEntry(url.searchParams.get('kind'), url.searchParams.get('id'), o);
         return json(res, 200, { entry: r.entry, tier: r.tier, review: r.lint.review, data: r.data });

@@ -145,7 +145,7 @@ export async function fetchEntry(kind, id, o = {}) {
   try { data = JSON.parse(bytes.toString('utf8')); } catch { fail(`${id} is not valid JSON`); }
   let lint = { errors: [], review: [] };
   if (kind === 'board') {
-    const r = checkBoard(data, o.builtinBoards || []);
+    const r = checkBoard(data);
     if (r.errors.length) fail(`${id} is not a valid board definition: ${r.errors[0]}`);
     data = r.board;
   } else {

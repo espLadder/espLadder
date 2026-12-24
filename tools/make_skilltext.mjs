@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const list = [
-  { id: 'espladder-board-definition', title: 'Board definition', use: 'Use it when you want to add a board that is not in the list. Give your AI the board name or a link to its pinout, then paste the result in Add board.' },
+  { id: 'espladder-board-definition', title: 'Board definition', use: 'Use it to add your board: espLadder has none built in. Give your AI the board name or a link to its pinout, then paste the result in Add board.' },
   { id: 'espladder-library-manifest', title: 'Library manifest', use: 'Use it to turn an Arduino or PlatformIO library into ladder instructions. Give your AI the library name or link, then paste the result in Add library > Paste a manifest.' },
   { id: 'espladder-mqtt-template', title: 'MQTT tag announce template', use: 'Use it when another system needs the board to announce its tags in a specific message format. Give your AI the other system\'s documentation or an example message, then paste the topic and template in Properties > MQTT.' },
   { id: 'espladder-program-writer', title: 'Program writer', use: 'Use it to have your AI write a whole ladder program from a description. Open the result with File > Open.' },

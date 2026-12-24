@@ -41,7 +41,7 @@ export const DEVICE_SOURCES = [
   { id: 9, name: 'WiFi connected', type: 'BOOL' },
   { id: 10, name: 'Last restart reason (1 power on, 3 software, 4 crash, 5 to 7 watchdog, 9 brownout)', type: 'INT' },
   { id: 11, name: 'Chip temperature (deg C)', type: 'REAL' },
-  { id: 12, name: 'Battery voltage (V, Heltec V3)', type: 'REAL' },
+  { id: 12, name: 'Battery voltage (V, boards whose definition has battery sense)', type: 'REAL' },
   { id: 13, name: 'Library core busy (%) (libraries, WiFi and the web server share that core)', type: 'INT' },
   { id: 14, name: 'MQTT enabled (broker host set and the switch is on)', type: 'BOOL' },
   { id: 15, name: 'MQTT connected to the broker', type: 'BOOL' },
@@ -299,9 +299,12 @@ export function getEl(project, elPath) {
   return getSeq(project, seqPath)[idx];
 }
 
+// The start/stop example (tests and the stress tools use it): two inputs and an output on the first suitable pins of the board.
 export function newProject(board) {
-  const b = board || { id: 'heltec_wifi_kit_32_v3', led: 35 };
-  const stopPin = b.stopPin ?? (b.id.endsWith('v2') ? 13 : 1), startPin = b.startPin ?? 0;
+  const b = board || { id: '', pins: [] };
+  const ins = (b.pins || []).filter((p) => p.caps !== 'o'), outs = (b.pins || []).filter((p) => p.caps !== 'i');
+  const out = Number.isInteger(b.led) ? b.led : outs.find((p) => !ins.slice(0, 2).includes(p))?.pin ?? null;
+  const pick = (i) => ins.filter((p) => p.pin !== out)[i]?.pin ?? null;
   const tag = (name, kind, pin, pull, invert, desc) => ({ name, type: 'BOOL', kind, desc, pin, pull, invert });
   return adopt({
     format: 'esp32-ladder',
@@ -311,15 +314,15 @@ export function newProject(board) {
     scanMs: 10,
     deviceHost: 'espladder.local',
     tags: [
-      tag('Start', 'input', startPin, 'up', true, b.startPin === undefined ? 'PRG button (pressed = on)' : 'BOOT button (pressed = on)'),
-      tag('Stop', 'input', stopPin, 'up', true, 'Ground this pin to stop'),
-      tag('Motor', 'output', b.led, 'none', false, 'On-board LED'),
+      tag('Start', 'input', pick(0), 'up', true, 'Start button (pressed = on)'),
+      tag('Stop', 'input', pick(1), 'up', true, 'Ground this pin to stop'),
+      tag('Motor', 'output', out, 'none', false, 'Motor contactor'),
     ],
     programs: [{
       name: 'Main', mode: 'scan', intervalMs: 100,
       rungs: [
         {
-          comment: 'Seal-in start/stop. Press PRG to start, ground the Stop pin to stop.',
+          comment: 'Seal-in start/stop. Press Start to start, ground the Stop pin to stop.',
           elements: [
             { t: 'BR', legs: [[{ t: 'XIC', tag: 'Start' }], [{ t: 'XIC', tag: 'Motor' }]] },
             { t: 'XIO', tag: 'Stop' },
@@ -334,7 +337,7 @@ export function newProject(board) {
 }
 // A new project, and what the editor opens on the very first start: nothing in it, no tags and one empty rung.
 export function emptyProject(board) {
-  const b = board || { id: 'heltec_wifi_kit_32_v3' };
+  const b = board || { id: '' };
   return adopt({
     format: 'esp32-ladder',
     version: 3,
