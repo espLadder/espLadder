@@ -49,6 +49,22 @@ export async function boardApply(def) {
   if (!r.ok) throw new Error(j.error || r.status);
 }
 
+// Background builds (helper/bgbuild.mjs, helper 14 and newer): start one for a signature, or ask how the last one went.
+// The status is { state: 'idle' | 'running' | 'ok' | 'failed' | 'stopped', sig, code, log? }.
+export async function bgBuildStart(env, sig) {
+  if (beforeBuild) await beforeBuild();
+  const r = await fetch(`/api/bgbuild?${new URLSearchParams({ env, sig })}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+export async function bgBuildStatus(env, log = false) {
+  const r = await fetch(`/api/bgbuild?${new URLSearchParams({ env, ...(log ? { log: '1' } : {}) })}`);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
 // action: 'build' | 'upload'.
 export async function helperRun(action, env, port, onText) {
   if (beforeBuild) await beforeBuild();

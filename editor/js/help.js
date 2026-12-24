@@ -105,6 +105,9 @@ export const HELP = [
   { id: 'lib-pin', group: 'Libraries', match: /has no pin set for|the pin ".*" is not set|a library pin needs|\w+\.\w+\) is reserved/, title: 'Library pins',
     what: 'A library setting of type pin is a GPIO of the board, picked when the library is added and on its library page, with the same picker as a tag pin. It is checked like a tag pin: not reserved, in the board\'s pin list, not used by a tag or another library, never an expander pin. A library the board itself needs may use pins the board reserves for it. An empty pin lets you edit and simulate, but Download stops until it is set.',
     fix: 'Open the library page (click the library under Libraries) and pick the pin.', go: 'libs' },
+  { id: 'bgbuild', group: 'Libraries', match: /background firmware build/, title: 'Background firmware builds',
+    what: 'When you add, remove or update a library, or change the board, the helper builds the firmware in the background a few seconds later, at low priority so it stays out of your way. The next Download that needs new firmware then only uploads it. Download always builds what the project has at that moment, so a library you removed is never sent. A background build that fails says so once in the Console; it does not open the Console.',
+    fix: 'Press Show the log on the Console line to read why it failed (often a library that does not compile, or no internet for a PlatformIO package). Fix the library definition, or press Download to try again.', go: 'libs' },
   { id: 'libs', group: 'Libraries', match: /has no library definition|At most 8 library/, title: 'Library setup',
     what: 'A library instance has no library definition, or there are more than 8 instances.', fix: 'Open Library Manager and remove or re-add the instance.', go: 'libs' },
   // ---- guides (no Console message; opened from the MQTT card) ----

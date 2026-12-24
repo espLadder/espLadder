@@ -654,6 +654,67 @@ if (gpp.status === 0) {
   }
 }
 
+// ---- background builds (helper/bgbuild.mjs) ----
+{
+  const { createBgBuilder } = await import('../helper/bgbuild.mjs');
+  const { EventEmitter } = await import('node:events');
+  const spawned = [];
+  const fake = (cmd, args) => {
+    const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.pid = 100 + spawned.length; c.exitCode = null;
+    c.kill = () => { if (c.exitCode === null) { c.exitCode = 143; setImmediate(() => c.emit('close', 143)); } return true; };
+    c.done = (code) => { c.exitCode = code; c.stdout.emit('data', 'Building...\n'); c.emit('close', code); };
+    spawned.push({ cmd, args, c });
+    return c;
+  };
+  const tick = () => new Promise((r) => setImmediate(r));
+  const b = createBgBuilder({ spawnFn: fake, pioCmd: () => 'pio', cwd: () => '/fw', platform: 'linux' });
+  ok(b.status('e1').state === 'idle', 'background build: idle before anything ran');
+  b.start('e1', 'aaa');
+  ok(spawned[0].cmd === 'nice' && spawned[0].args.join(' ') === '-n 15 pio run -e e1', 'background build runs pio under nice (low priority)');
+  ok(b.status('e1').state === 'running' && b.status('e1').sig === 'aaa', 'background build: running, with its signature');
+  b.start('e1', 'bbb'); await tick(); await tick();
+  ok(spawned.length === 2 && spawned[0].c.exitCode === 143, 'a new request stops the running build and starts again');
+  ok(b.status('e1').sig === 'bbb' && b.status('e1').state === 'running', 'the restarted build carries the new signature');
+  spawned[1].c.done(0);
+  ok(b.status('e1').state === 'ok' && b.status('e1').sig === 'bbb', 'a finished build is remembered with the libraries it was for');
+  ok(/Building/.test(b.status('e1', true).log) && /\[exit code 0\]/.test(b.status('e1', true).log), 'the log is kept for Show the log');
+  b.start('e1', 'ccc');
+  const st = b.stop(); await tick(); await tick();
+  ok(await st === true && b.status('e1').state === 'idle', 'a foreground build stops the background one; a stopped build matches nothing');
+  b.start('e1', 'ddd'); spawned[3].c.done(1);
+  ok(b.status('e1').state === 'failed', 'a failed build is reported as failed');
+  const w = createBgBuilder({ spawnFn: fake, pioCmd: () => 'pio.exe', cwd: () => '/fw', platform: 'win32', setPriority: (pid, pr) => { w.pr = [pid, pr]; } });
+  w.start('e2', 'x');
+  ok(spawned[4].cmd === 'pio.exe' && w.pr && w.pr[1] > 0, 'on Windows the build gets a below-normal priority instead of nice');
+  const srv = fs.readFileSync(path.join(here, '..', 'helper/serve.js'), 'utf8');
+  ok((srv.match(/if \(!busy\) await bg\.stop\(\);/g) || []).length === 2, 'the helper stops a background build before a foreground build or export');
+  const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+  ok(/const BG_WAIT_MS = \d{4}/.test(appSrc) && /clearTimeout\(bg\.timer\);\s*bg\.timer = setTimeout\(bgKick, BG_WAIT_MS\)/.test(appSrc), 'the editor waits a few seconds after the last library change');
+  ok(/cons\('warn', `The background firmware build for \$\{board\(\)\.name\} failed[^`]*`, false, \{ label: 'Show the log'/.test(appSrc), 'a failed background build: a Console line with Show the log, the Console does not open');
+}
+
+// ---- library versions, change notes and updates ----
+{
+  const { checkManifest, cmpVersion, notesSince, manifestDiff } = await import('../editor/js/libs.js');
+  const v1 = { id: 'dht', name: 'DHT', description: 'Reads a DHT sensor.', version: '1.0.0', changes: [{ version: '1.0.0', notes: 'First version.' }],
+    settings: [{ name: 'pin', type: 'pin' }],
+    functions: [{ id: 'tc', name: 'DHT_TEMP_C', label: 'Temperature.', args: [], ret: 'float', expr: '1' }, { id: 'h', name: 'DHT_HUM', label: 'Humidity.', args: [], ret: 'float', expr: '2' }] };
+  const v2 = { ...v1, version: '1.2.0', changes: [{ version: '1.2.0', notes: 'Added dew point.' }, { version: '1.1.0', notes: 'Fixed DHT11.' }, ...v1.changes],
+    settings: [{ name: 'pin', type: 'pin' }, { name: 'model', type: 'int', default: 22 }],
+    functions: [v1.functions[0], { id: 'dp', name: 'DHT_DEW', label: 'Dew point.', args: [], ret: 'float', expr: '3' }] };
+  ok(checkManifest(v1).length === 0 && checkManifest(v2).length === 0, 'description, version and change notes pass the check');
+  ok(checkManifest({ ...v1, version: 'one' }).some((e) => /version must look like/.test(e)), 'a version that is not x.y.z is refused');
+  ok(checkManifest({ ...v1, changes: [{ version: '1.0.0', notes: '' }] }).some((e) => /notes must be text/.test(e)), 'a change entry without notes is refused');
+  ok(checkManifest({ ...v1, description: 'x'.repeat(301) }).some((e) => /description must be text/.test(e)), 'a description over 300 characters is refused');
+  ok(cmpVersion('1.2.0', '1.10.0') < 0 && cmpVersion('2.0', '1.9.9') > 0 && cmpVersion('1.0.0', '1') === 0 && cmpVersion('1.0.0', undefined) > 0, 'versions compare by number, a missing one is the oldest');
+  ok(notesSince(v2, '1.0.0').map((c) => c.version).join(',') === '1.2.0,1.1.0', 'an update shows the notes newer than the version in the project, newest first');
+  const d = manifestDiff(v1, v2);
+  ok(d.added.some((x) => /^DHT_DEW\(\) -> float/.test(x)) && d.added.some((x) => /^setting model: int/.test(x)) && d.removed.some((x) => /^DHT_HUM/.test(x)) && d.added.length === 2 && d.removed.length === 1, 'the +/- list shows instructions and settings added and removed');
+  const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+  ok(/<details class="updiff"><summary/.test(appSrc) && !/<details class="updiff" open/.test(appSrc), 'the +/- list is closed by default');
+  ok(/data-lact="update"/.test(appSrc) && /Update to \$\{esc\(up\.version\)\}/.test(appSrc), 'the Libraries page marks a library with a newer version');
+}
+
 // ---- library pins (type "pin") ----
 {
   const { checkManifest, libPins, settingValue, manifestHash, newLibInstance } = await import('../editor/js/libs.js');

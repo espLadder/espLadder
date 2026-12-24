@@ -55,7 +55,7 @@ export function listLibraries(dir) {
     const m = /^(.+)\.json$/.exec(n);
     if (!m) continue;
     const r = readLibrary(dir, m[1]);
-    if (r) out.push({ id: r.data.id, name: String(r.data.name), version: typeof r.data.version === 'string' ? r.data.version : null, tier: r.tier, functions: (r.data.functions || []).length });
+    if (r) out.push({ id: r.data.id, name: String(r.data.name), version: typeof r.data.version === 'string' ? r.data.version : null, tier: r.tier, functions: (r.data.functions || []).length, description: typeof r.data.description === 'string' ? r.data.description.slice(0, 300) : '' });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }

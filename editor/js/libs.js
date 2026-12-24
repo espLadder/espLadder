@@ -16,6 +16,8 @@
 //                 choices:[{v:'0',t:'Celsius'},{v:'1',t:'Fahrenheit'}]  // a short pick list, v is what goes in the code
 //               }],ret:'float'|'int'|'bool'|null,
 //               code:"statements, args are in scope by name" | expr:"expression returning ret"}] }
+// Optional: description:"one or two plain sentences" (shown in the Add library list), version:"1.2.0",
+//   changes:[{version:"1.2.0", notes:"what changed, in plain words"}, ...] newest first (shown when the library is updated).
 // Instruction names (function.name): UPPER_CASE, LIBRARY_THING, one meaning per instruction (DHT_TEMP_C and DHT_TEMP_F,
 // not one with a flag). checkManifest(man) lists everything wrong with a manifest before it is added.
 // {obj} in any snippet means the instance's object. A project holds instances in project.libs:
@@ -40,6 +42,28 @@ export function resolveLib(project, el) {
 }
 
 export const SETTING_TYPES = ['int', 'bool', 'pin'];
+const VER_RE = /^\d+(\.\d+){0,2}$/;
+// Compares two versions like 1.2.0 (missing parts are 0). A missing or odd version counts as the oldest.
+export function cmpVersion(a, b) {
+  const p = (v) => (VER_RE.test(String(v || '')) ? String(v).split('.').map(Number) : [-1]);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d < 0 ? -1 : 1; }
+  return 0;
+}
+// The change notes a library update brings: the entries of the new definition newer than the version in the project.
+export function notesSince(newMan, fromVersion) {
+  return (Array.isArray(newMan?.changes) ? newMan.changes : []).filter((c) => cmpVersion(c.version, fromVersion) > 0 && cmpVersion(c.version, newMan.version) <= 0)
+    .sort((a, b) => cmpVersion(b.version, a.version));
+}
+// What an update changes in the instructions and settings, as +/- lines (GitHub style): { added: [...], removed: [...] }.
+// An instruction or setting whose arguments, result or type changed shows as removed and added again.
+export function manifestDiff(oldMan, newMan) {
+  const fnLine = (f) => `${f.name}(${(f.args || []).map((a) => `${a.name}: ${a.type}`).join(', ')})${f.ret ? ' -> ' + f.ret : ''}${f.label ? '  ' + f.label : ''}`;
+  const stLine = (st) => `setting ${st.name}: ${st.type}${st.label ? '  ' + st.label : ''}`;
+  const lines = (m) => [...(m?.functions || []).map(fnLine), ...(m?.settings || []).map(stLine)];
+  const a = lines(oldMan), b = lines(newMan);
+  return { added: b.filter((x) => !a.includes(x)), removed: a.filter((x) => !b.includes(x)) };
+}
 const isEmpty = (v) => v === null || v === undefined || v === '';
 // The pin settings of a library instance: [{ setting, pin }] with pin null when it is not set yet.
 export function libPins(inst, man) {
@@ -61,6 +85,15 @@ export function checkManifest(m) {
   if (!m.id || !/^[a-z][a-z0-9_]*$/i.test(m.id)) bad.push('id must be letters, digits, underscore');
   if (!m.name) bad.push('name is missing');
   bad.push(...checkLibFiles(m.files));
+  if (m.description !== undefined && (typeof m.description !== 'string' || m.description.length > 300)) bad.push('description must be text, 300 characters at most');
+  if (m.version !== undefined && !VER_RE.test(String(m.version))) bad.push('version must look like 1.2.0');
+  if (m.changes !== undefined) {
+    if (!Array.isArray(m.changes)) bad.push('changes must be a list of {version, notes}');
+    else for (const c of m.changes) {
+      if (!c || !VER_RE.test(String(c.version || ''))) bad.push('changes: each entry needs a version like 1.2.0');
+      else if (typeof c.notes !== 'string' || !c.notes.trim() || c.notes.length > 1000) bad.push(`changes ${c.version}: notes must be text, 1000 characters at most`);
+    }
+  }
   if (m.settings !== undefined && !Array.isArray(m.settings)) bad.push('settings must be a list');
   const sn = new Set();
   for (const st of Array.isArray(m.settings) ? m.settings : []) {

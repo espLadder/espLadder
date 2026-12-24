@@ -12,11 +12,11 @@ import { checkBoard, boardSource, pinLabel, isExpPin, hasWifi } from './boardche
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
-import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libPreview, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave } from './helper.js';
+import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libPreview, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave, bgBuildStart, bgBuildStatus } from './helper.js';
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { SKILLS } from './skilltext.js';
-import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet, libPins } from './libs.js';
+import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet, libPins, cmpVersion, notesSince, manifestDiff } from './libs.js';
 import { generateGlue } from './libgen.js';
 import { libFilesSummary } from './libfiles.js';
 import { updateInfo, updateCheck, updateApply, setAutoCheck, setUpdateSource, updateMenuLabel, MANUAL as UPD_MANUAL } from './update.js';
@@ -271,6 +271,7 @@ function changed(skipPersist) {
   renderConsole();
   renderAll();
   if (mode === 'live') schedulePush();
+  bgNoteChange();
 }
 
 let toastTimer;
@@ -2597,6 +2598,78 @@ function busyHide() {
   busyEl = null;
   const btn = $('#btnDownload'); if (btn) btn.disabled = !!board().none;
 }
+// ---------- background firmware builds (helper/bgbuild.mjs) ----------
+// When the project's libraries change (added, removed, updated) or its board does, the helper builds the firmware in the
+// background a few seconds after the last change, at low priority. PlatformIO builds incrementally, so the Download that
+// follows only links and uploads. Download always builds what the project has now: a library removed before Download is
+// never sent. A failed background build gets one Console line with Show the log; the Console does not open for it.
+const BG_WAIT_MS = 4000;
+const bg = { key: null, project: null, timer: null, sig: '', state: 'idle', poll: null };
+// What decides the firmware: the board and the library definitions in use (settings travel with the program, not the firmware).
+function bgKey() {
+  const ids = [...new Set((project.libs || []).map((l) => l.id))].sort();
+  return JSON.stringify([board().id, board().none ? null : boardSource(board()), ids.map((id) => project.manifests?.[id] || null)]);
+}
+function bgNoteChange() {
+  let key; try { key = bgKey(); } catch { return; }
+  // A project just opened (or a new one) sets the baseline: only changes made to it start a build.
+  if (bg.project !== project) { bg.project = project; bg.key = key; return; }
+  if (key === bg.key) return;
+  bg.key = key;
+  clearTimeout(bg.timer);
+  bg.timer = setTimeout(bgKick, BG_WAIT_MS);
+}
+function bgSigOf(glue) {
+  return (crc32(new TextEncoder().encode(JSON.stringify([board().pioEnv, boardSource(board()), glue.cpp, glue.header, glue.deps, glue.files || {}]))) >>> 0).toString(16);
+}
+async function bgKick() {
+  bg.timer = null;
+  if (board().none) return;
+  if (downloading || acting) { bg.timer = setTimeout(bgKick, BG_WAIT_MS); return; }   // a Download builds anyway
+  try {
+    helper = helper || await helperEnv();
+    if (!helper || !helper.pio || !(helper.ver >= 14)) return;
+    const glue = generateGlue(project);
+    // Library source files are only written once the user said yes (installLibFiles); until then there is nothing to build.
+    if (Object.keys(glue.files || {}).length) {
+      const pre = await libPreview(glue.files);
+      if (!pre || pre.write || pre.remove || (pre.conflicts || []).length) return;
+    }
+    await libApply(glue);
+    bg.sig = bgSigOf(glue); bg.state = 'running';
+    await bgBuildStart(board().pioEnv, bg.sig);
+    bgPoll();
+  } catch { bg.state = 'idle'; /* quiet: Download builds as before */ }
+}
+function bgPoll() {
+  clearTimeout(bg.poll);
+  bg.poll = setTimeout(async () => {
+    let st; try { st = await bgBuildStatus(board().pioEnv); } catch { return; }
+    if (st.sig !== bg.sig) return;             // another build took over (a newer change, or the board changed)
+    if (st.state === 'running') return bgPoll();
+    bg.state = st.state;
+    if (st.state === 'failed') cons('warn', `The background firmware build for ${board().name} failed. Download builds it again and stops on the same error unless it is fixed.`, false, { label: 'Show the log', run: bgShowLog });
+    else if (st.state === 'ok') cons('info', `The firmware with this project's libraries is built for ${board().name}, so the next firmware Download only uploads it.`);
+  }, 3000);
+}
+async function bgShowLog() {
+  try { const st = await bgBuildStatus(board().pioEnv, true); fwLog = st.log || '(no log)'; } catch (e) { fwLog = 'Could not read the log: ' + e.message; }
+  openSection('Firmware (build and flash)');
+}
+// Before a Download builds: if the background build for exactly this firmware is still going, let it finish (its work is
+// what the upload reuses). Any other background build is stopped by the helper when the Download's build starts.
+async function bgFinishFirst() {
+  if (bg.state !== 'running' || !helper || !(helper.ver >= 14)) return;
+  let glue; try { glue = generateGlue(project); } catch { return; }
+  if (bgSigOf(glue) !== bg.sig) return;
+  busyShow('Finishing the firmware build that started in the background');
+  for (let i = 0; i < 600; i++) {
+    let st; try { st = await bgBuildStatus(board().pioEnv); } catch { return; }
+    if (st.sig !== bg.sig || st.state !== 'running') { bg.state = st.state; return; }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
 let _lfBuf = '', _lfBRaf = 0, _lfSRaf = 0;
 function logFw(s) {
   fwLog += s;
@@ -3113,12 +3186,14 @@ async function ensureLibFirmware() {
   try {
     if (route.startsWith('wifi:')) {
       project.deviceHost = route.slice(5); persist();
+      await bgFinishFirst();
       const r = await buildBin(compileResult.bytes, buildMqttMap(project).text, miss.glue);
       if (!r) { busyHide(); return false; }
       busyShow('Sending the firmware over WiFi');
       await otaSend(r.blob);
     } else {
       cons('info', 'Writing the library glue and building the firmware (see the Firmware log)...');
+      await bgFinishFirst();
       await libApply(miss.glue);
       busyShow('Building and uploading the firmware over USB');
       const code = await helperRun('upload', board().pioEnv, route, logFw);
@@ -3215,6 +3290,8 @@ async function usbInstallFirmware(why) {
   fwLog = '';
   busyShow(`Building espLadder for ${board().name} (the first build can take a few minutes)`);
   try {
+    await bgFinishFirst();
+    busyShow(`Building espLadder for ${board().name} (the first build can take a few minutes)`);
     if (glue) await libApply(glue);
     logFw(`${why}\\n`);
     const code = await helperRun('upload', board().pioEnv, topRoute(), logFw);
@@ -3614,12 +3691,15 @@ async function installLibFiles(man) {
 }
 
 function renderLibs() {
+  libUpdatesRefresh();
   const inst = project.libs || [];
   const rows = inst.map((l, i) => {
     const man = getManifest(project, l.id);
     const nset = man ? (man.settings || []).length : 0;
     const need = l.needBy && l.needBy === board().id ? ' <span class="regtag" title="The board definition asks for this library">needed by this board</span>' : '';
-    return `<tr><td><input data-iname="${i}" value="${esc(l.name)}" style="width:110px"></td><td>${esc(man ? manName(man) : l.id + ' (no library definition)')}${need}</td><td class="small">${nset ? `${nset} setting${nset === 1 ? '' : 's'}` : '<span class="muted">none</span>'}</td>
+    const up = man && libUpdate(man);
+    const upd = up ? ` <button class="mini upmark" data-lact="update" data-i="${i}" title="Version ${esc(up.version)} is ${up.source === 'saved' ? 'saved on this computer' : 'in the shared libraries'}. Click to see what changed.">Update to ${esc(up.version)}</button>` : '';
+    return `<tr><td><input data-iname="${i}" value="${esc(l.name)}" style="width:110px"></td><td>${esc(man ? manName(man) : l.id + ' (no library definition)')}${man && man.version ? ` <span class="muted small">${esc(man.version)}</span>` : ''}${need}${upd}</td><td class="small">${nset ? `${nset} setting${nset === 1 ? '' : 's'}` : '<span class="muted">none</span>'}</td>
       <td class="small">${man ? man.functions.length : 0} functions</td><td class="c"><button class="mini rowmenu" data-lact="rowmenu" data-i="${i}" title="What you can do with this library">⋯</button></td></tr>`;
   }).join('');
   $('#tab-libs').innerHTML = `
@@ -3782,7 +3862,7 @@ function installSharedBoard(board) {
 }
 async function installSharedLibrary(man, entry) {
   let added;
-  try { added = await addManifest(entry && entry.version ? { ...man, version: entry.version } : man); } catch (err) { toast('Library: ' + err.message); return false; }
+  try { added = await addManifest({ ...man, ...(entry && entry.version ? { version: entry.version } : {}), ...(entry && entry.description && !man.description ? { description: entry.description } : {}) }); } catch (err) { toast('Library: ' + err.message); return false; }
   if (!added) return false;
   await installLibFiles(added);
   return true;
@@ -4028,7 +4108,7 @@ function openAddLibrary() {
       helper = helper || await helperEnv();
       if (!helper) { note = 'Saved and shared libraries need the espLadder helper.'; return; }
       if (helper.ver >= 12) {
-        try { for (const e of await libStoreList()) if (!known().has(e.id)) rows.push({ man: { id: e.id, name: e.name, version: e.version }, saved: true, src: 'Saved on this computer', desc: `${e.functions} instruction${e.functions === 1 ? '' : 's'}` }); } catch { /* none saved */ }
+        try { for (const e of await libStoreList()) if (!known().has(e.id)) rows.push({ man: { id: e.id, name: e.name, version: e.version }, saved: true, src: 'Saved on this computer', desc: e.description || `${e.functions} instruction${e.functions === 1 ? '' : 's'}` }); } catch { /* none saved */ }
       }
       try {
         const r = await registryList();
@@ -4093,6 +4173,86 @@ function openAddLibrary() {
   $('#alSearch').focus();
 }
 
+// ---------- library updates ----------
+// A newer version of a library in the project, saved on this computer or in the shared libraries, puts an Update mark on its row.
+// Update shows the change notes since the project's version and, closed by default, the instructions and settings added and
+// removed. Updating keeps the instances, their names and the settings that are still there; the next Download builds it in.
+const libUpd = { at: 0, busy: false, found: new Map() };   // id -> { version, source: 'saved' | 'registry' }
+const libUpdate = (man) => { const u = libUpd.found.get(man.id); return u && cmpVersion(u.version, man.version) > 0 ? u : null; };
+async function libUpdatesRefresh(force = false) {
+  if (libUpd.busy || (!force && Date.now() - libUpd.at < 60000) || !(project.libs || []).length) return;
+  libUpd.busy = true;
+  const found = new Map();
+  const offer = (id, version, source) => { const u = found.get(id); if (version && (!u || cmpVersion(version, u.version) > 0)) found.set(id, { version, source }); };
+  try {
+    helper = helper || await helperEnv();
+    if (!helper) return;
+    if (helper.ver >= 12) { try { for (const e of await libStoreList()) offer(e.id, e.version, 'saved'); } catch { /* none saved */ } }
+    try { const r = await registryList(); for (const e of r.entries.filter((x) => x.kind === 'library')) offer(e.id, e.version, 'registry'); } catch { /* offline */ }
+  } finally {
+    libUpd.busy = false; libUpd.at = Date.now();
+    const before = JSON.stringify([...libUpd.found]); libUpd.found = found;
+    if (JSON.stringify([...found]) !== before && tab === 'libs') renderLibs();
+  }
+}
+async function libUpdateOpen(id) {
+  const cur = getManifest(project, id), up = cur && libUpdate(cur);
+  if (!up) return;
+  let next, review = [], code = false;
+  try {
+    if (up.source === 'saved') { const r = await libStoreEntry(id); next = r.data; review = r.review || []; code = r.tier === 'source' || review.length > 0; }
+    else { const r = await registryEntry('library', id); next = r.entry && r.entry.version ? { ...r.data, version: r.entry.version } : r.data; review = r.review || []; code = r.tier === 'source' || review.length > 0; }
+  } catch (err) { return toast(`${manName(cur)}: ${err.message}`); }
+  const bad = checkManifest(next);
+  if (bad.length) return fail(`The newer ${manName(cur)} did not pass the check: ${bad[0]}`);
+  const ok = await libUpdateDialog(cur, next, up, review, code);
+  if (!ok) return;
+  libApplyUpdate(cur, next);
+  await installLibFiles(project.manifests[id]);
+}
+function libUpdateDialog(cur, next, up, review, code) {
+  return new Promise((resolve) => {
+    const m = $('#askModal');
+    const notes = notesSince(next, cur.version);
+    const d = manifestDiff(cur, next);
+    const diff = [...d.removed.map((x) => `<div class="dl del">- ${esc(x)}</div>`), ...d.added.map((x) => `<div class="dl add">+ ${esc(x)}</div>`)].join('');
+    m.setAttribute('aria-label', `Update ${manName(cur)}`);
+    m.innerHTML = `<div class="dlbox" style="max-width:640px;width:92vw"><h3>Update ${esc(manName(cur))}</h3>
+      <p class="small">${esc(cur.version || 'No version')} to <b>${esc(next.version)}</b>, ${up.source === 'saved' ? 'saved on this computer' : 'from the shared libraries'}.</p>
+      ${next.description ? `<p class="small">${esc(next.description)}</p>` : ''}
+      ${notes.length ? `<div class="upnotes">${notes.map((c) => `<p class="small"><b>${esc(c.version)}</b> ${esc(c.notes)}</p>`).join('')}</div>` : '<p class="muted small">This version has no change notes.</p>'}
+      <details class="updiff"><summary class="small">Instructions and settings: ${d.added.length} added, ${d.removed.length} removed</summary>${diff || '<div class="muted small">No instruction or setting changed.</div>'}</details>
+      ${code ? `<p class="small" style="color:var(--warn,#b45309)">It includes custom code, built into your firmware and run on your board.${review.length ? ' Flagged for a closer look: ' + review.slice(0, 3).map(esc).join('; ') : ''}</p>` : ''}
+      ${d.removed.some((x) => !x.startsWith('setting ')) ? '<p class="small">Rungs that use a removed instruction show an error until they are changed.</p>' : ''}
+      <p class="muted small">The next Download builds the new version into the firmware (it asks first).</p>
+      <div class="row"><button class="primary" id="upOk">Update</button><button id="upNo">Cancel</button></div></div>`;
+    m.classList.remove('hidden');
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; window.removeEventListener('keydown', key, true); m.classList.add('hidden'); m.innerHTML = ''; m.onmousedown = null; resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); finish(false); } };
+    window.addEventListener('keydown', key, true);
+    m.onmousedown = (e) => { if (e.target === m) finish(false); };
+    $('#upOk').onclick = () => finish(true); $('#upNo').onclick = () => finish(false);
+    $('#upOk').focus();
+  });
+}
+// Swaps in the new definition. Instances keep their names and the settings still declared; a new setting starts at its default
+// (a new pin starts empty unless it has one, so Download asks for it).
+function libApplyUpdate(cur, next) {
+  snap();
+  next.settings = next.settings || []; next.include = next.include || []; next.deps = next.deps || [];
+  project.manifests[cur.id] = next;
+  for (const l of project.libs || []) {
+    if (l.id !== cur.id) continue;
+    const old = l.settings || {}, fresh = newLibInstance({ libs: [] }, next).settings;
+    l.settings = {};
+    for (const st of next.settings) l.settings[st.name] = Object.prototype.hasOwnProperty.call(old, st.name) && st.type === ((cur.settings || []).find((x) => x.name === st.name) || {}).type ? old[st.name] : fresh[st.name];
+  }
+  changed();
+  keepOnThisComputer(next);
+  toast(`${manName(next)} updated to ${next.version}`);
+}
+
 // About box for a library, from the Add library list and from a library's menu.
 function libAbout(man) {
   if (!man) return;
@@ -4142,6 +4302,7 @@ async function onLibsClick(e) {
       { label: 'Remove from this project', danger: true, fn: () => libRemove(i) },
     ]);
   }
+  if (a === 'update') return libUpdateOpen(project.libs[i]?.id);
   if (a === 'addlib') openAddLibrary();
   else if (a === 'view') libOpenPage(i);
   else if (a === 'remove') libRemove(i);

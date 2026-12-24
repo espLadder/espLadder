@@ -672,3 +672,10 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 /* a pasted library definition that failed the check */
 .manerr { border: 1px solid var(--bad); border-radius: 6px; padding: 6px 10px; margin: 6px 0; }
 .manerr ul { margin: 4px 0 6px 18px; padding: 0; max-height: 180px; overflow: auto; }
+/* library updates: the Update mark, the notes and the +/- list of instructions and settings */
+.upmark { margin-left: 6px; border-color: var(--accent, #2563eb); color: var(--accent, #2563eb); }
+.upnotes { max-height: 30vh; overflow: auto; }
+.updiff { margin: 6px 0; }
+.updiff .dl { font: 12px ui-monospace, Consolas, monospace; padding: 1px 6px; white-space: pre-wrap; }
+.updiff .dl.add { background: #e6ffec; color: #116329; }
+.updiff .dl.del { background: #ffebe9; color: #82071e; }

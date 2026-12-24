@@ -18,6 +18,9 @@ No em dashes in prose. Keep notes brief.
 ## Manifest format
 ```
 { "id": "dht", "name": "DHT temperature and humidity",
+  "description": "Reads temperature and humidity from a DHT11 or DHT22 sensor on one pin.",   // one or two plain sentences
+  "version": "1.0.0",                        // x.y.z, raise it on every change
+  "changes": [ { "version": "1.0.0", "notes": "First version." } ],   // newest first, one entry per version
   "include": ["DHT.h"],                      // headers
   "deps": ["adafruit/DHT sensor library"],   // PlatformIO lib_deps names, exact registry name
   "preamble": "",                             // optional C++ at file level (helpers, defines)
@@ -30,6 +33,8 @@ No em dashes in prose. Keep notes brief.
   "functions": [ { "id":"tc", "name":"DHT_TEMP_C", "label":"Result is the temperature in degrees C",
       "args": [], "ret": "float", "expr": "{obj}.readTemperature(false)" } ] }
 ```
+`description`, `version` and `changes` are what the user sees in the Add library list and when a newer version is offered as an update. Always write all three. When you change a library the user already has, raise `version` (the last number for a fix, the middle one for new instructions or settings, the first one when an instruction or setting is removed or changes meaning), keep the old `changes` entries and add a new one at the top that says in plain words what changed and what the user has to do (for example "Added DHT_DEW_POINT. Fixed humidity reading 0 on a DHT11."). The app shows the notes, and a +/- list of instructions and settings added and removed, before the user updates.
+
 Argument fields: `name` (valid C++ name, in scope in the code), `type` (int, float, bool, string), `default` (string, may be empty meaning the user must fill it), `label` (plain words shown in the popup, use this instead of cryptic names), `unit` (ms, %, Hz), `help` (one extra sentence), `choices` (`[{"v":"0","t":"Celsius"},{"v":"1","t":"Fahrenheit"}]`, at least two, `default` must be one of the v values).
 Function: `id` (letters, digits, underscore, unique), `name` (the ladder instruction), `label`, `args`, `ret` (float, int, bool or null), and exactly one of `expr` (a C++ expression returning `ret`, requires `ret`) or `code` (statements).
 
