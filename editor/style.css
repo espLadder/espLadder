@@ -395,8 +395,11 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .ico.spinning svg { animation: busyspin .7s linear infinite; }
 .ico svg .fill { fill: currentColor; }
-#btnRun svg { color: #1a8f3c; }
-#btnStop svg { color: #c93030; }
+/* Run/Stop beside Download: what clicking does. Red square stops a running board, green triangle runs a stopped one, grey when unknown. */
+.runstop svg path.play, .runstop svg rect.stop { fill: currentColor; stroke: none; display: none; }
+.runstop.isrun svg rect.stop { display: inline; } .runstop.isrun { color: var(--bad); }
+.runstop.isstop svg path.play { display: inline; } .runstop.isstop { color: var(--on); }
+.runstop:disabled svg path.play { display: inline; } .runstop:disabled { color: var(--off); }
 .ico:disabled svg { opacity: .4; }
 
 .modesel { font-weight: 600; min-width: 110px; }

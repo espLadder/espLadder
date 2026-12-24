@@ -1094,6 +1094,55 @@ if (gpp.status === 0) {
     ok(/const usb = mode !== 'live' && !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\)/.test(appSrc) && /pushProgramUsb\(usbPort\)/.test(appSrc), 'editor: Download goes through the cable when a USB port is the route beside it');
     ok(appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await ensureLibFirmware()', appSrc.indexOf('await pickUsbPort()')) && appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await confirmDownload(', appSrc.indexOf('await pickUsbPort()')), 'editor: the USB port picker opens before anything is awaited, because it only opens from a click');
   }
+  // Board facts and run/stop over USB (editor/js/usbinfo.js, firmware serialLine ESPLADDER-INFO / ESPLADDER-RUN)
+  {
+    const ui = await import('../editor/js/usbinfo.js');
+    const fake = ({ boot = 0, silent = false } = {}) => {
+      const q = []; let wake = null, closed = false, left = boot, run = false;
+      const say = (t) => { q.push(new TextEncoder().encode(t + '\n')); if (wake) { const w = wake; wake = null; w(); } };
+      const onLine = (l) => {
+        if (silent) return say('ets Jun  8 2016 00:22:57 rst:0x1 (POWERON_RESET)');   // something else on the port
+        if (left > 0) { left--; return; }
+        if (l === 'ESPLADDER-INFO') return say(`ESPLADDER-INFO {"app":"espLadder","fw":"0.3.0","board":"relay_s3","run":${run},"wifiset":false,"libs":{"dht":"abc"}}`);
+        const m = /^ESPLADDER-RUN ([01])$/.exec(l);
+        if (m) { run = m[1] === '1'; return say(`ESPLADDER-RUN OK ${run ? 1 : 0}`); }
+      };
+      return {
+        open: async () => { closed = false; }, close: async () => {}, setSignals: async () => {},
+        readable: { getReader: () => ({ read: () => new Promise((res) => { const go = () => (q.length ? res({ value: q.shift(), done: false }) : closed ? res({ done: true }) : (wake = go)); go(); }), cancel: async () => { closed = true; if (wake) { const w = wake; wake = null; w(); } }, releaseLock() {} }) },
+        writable: { getWriter: () => ({ write: async (b) => { for (const l of Buffer.from(b).toString().split('\n')) if (l.trim()) onLine(l.trim()); }, releaseLock() {} }) },
+      };
+    };
+    ok(ui.usbInfoLine() === 'ESPLADDER-INFO\n' && ui.usbRunLine(true) === 'ESPLADDER-RUN 1\n' && ui.usbRunLine(false) === 'ESPLADDER-RUN 0\n', 'usb info: the request lines');
+    ok(ui.parseInfoLine('ESPLADDER-INFO {"run":true}').info.run === true && ui.parseInfoLine('ESPLADDER-RUN OK 0').run === false && ui.parseInfoLine('ESPLADDER-INFO {bad') === null && ui.parseInfoLine('hello') === null, 'usb info: answers are parsed, anything else is ignored');
+    let r = await ui.usbInfo(fake({ boot: 2 }), 4000);
+    ok(r.ok && r.info.board === 'relay_s3' && r.info.wifiset === false && r.info.libs.dht === 'abc', 'usb info: the board answers after it has booted');
+    r = await ui.usbInfo(fake({ silent: true }), 1200);
+    ok(!r.ok && r.silent === true, 'usb info: a board with no espLadder on it is reported as silent (Download offers to install it)');
+    const fb = fake();
+    r = await ui.usbSetRun(fb, true, 3000);
+    ok(r.ok && r.run === true && (await ui.usbInfo(fb, 3000)).info.run === true, 'usb run: run and the state read back');
+    r = await ui.usbSetRun(fake({ silent: true }), false, 1200);
+    ok(!r.ok && /0\.3\.0/.test(r.text), 'usb run: a board that does not answer names the firmware it needs');
+    const fw = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+    ok(/l == "ESPLADDER-INFO"/.test(fw) && /Serial\.println\(infoJson\(\)\)/.test(fw) && /ESPLADDER-RUN OK/.test(fw) && /static void handleInfo\(\) \{ sendJson\(200, infoJson\(\)\); \}/.test(fw), 'firmware: USB and WiFi give the same board facts, and USB can run and stop');
+    ok(/"wifiset/.test(fw) && /"joined/.test(fw), 'firmware: the board says whether it has a WiFi login');
+    const fwv = (fw.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
+    ok(fwv >= ui.USB_INFO_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that answers USB info');
+    const app = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
+    const menu = app.slice(app.indexOf('function openControllerMenu()'), app.indexOf('function openHelpMenu()'));
+    ok(!/label: 'Download'|label: 'Run'|label: 'Stop'|Check connection|Compact the data table/.test(menu) && /Restart controller\.\.\./.test(menu) && /Read program from controller\.\.\./.test(menu) && /Force list\.\.\./.test(menu) && /Controller Properties\.\.\./.test(menu), 'Controller menu: no Download, Run, Stop, Check connection or Compact; keeps restart, read back, forces and Controller Properties');
+    ok(!/id="fwPort"/.test(app) && /function routeLabel/.test(app), 'one picker: the Firmware card has no Upload via of its own');
+    ok(!/wifiDevs\.length === 1 \? wifiDevs\[0\]/.test(app), 'discovery never switches to another board on its own');
+    const dl = app.slice(app.indexOf('async function downloadNow()'), app.indexOf('// On entering Online mode'));
+    ok(/usbPort = await usbPrepare\(usbPort\)/.test(dl) && dl.indexOf('await pickUsbPort(') < dl.indexOf('usbPrepare('), 'Download over USB checks what is missing (firmware, WiFi, libraries) after the port is picked');
+    const prep = app.slice(app.indexOf('async function usbPrepare('), app.indexOf('// On entering Online mode'));
+    ok(prep.indexOf('Install espLadder') < prep.indexOf('askWifiUsb()') && prep.indexOf('askWifiUsb()') < prep.indexOf('confirmLibFirmware('), 'Download over USB: firmware, then WiFi, then library firmware');
+    ok(/hasWifi\(b\) && !info\.wifiset/.test(prep), 'WiFi is only asked for when the board definition lists it');
+    ok(!/dismissedRequires/.test(app) && !/'Not now'/.test(app), 'a board\'s libraries are added without a "Not now" popup');
+    const html = fs.readFileSync(path.join(here, '../editor/index.html'), 'utf8');
+    ok(html.indexOf('id="btnRunStop"') > 0 && html.indexOf('id="btnRunStop"') < html.indexOf('id="btnDownload"'), 'top bar: Run/Stop sits beside Download');
+  }
   // Read the project copy over USB (editor/js/usbproj.js, firmware serialProjLine)
   {
     const upj = await import('../editor/js/usbproj.js');

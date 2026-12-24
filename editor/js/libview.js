@@ -25,7 +25,7 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
     if (!files.length) return '';
     const dir = getLibDir ? getLibDir() : '';
     return `<h4>Source files</h4>
-      <p class="muted small">This library brings its own C++. espLadder writes it into ${dir ? `<code>${esc(dir)}</code>` : 'the firmware lib folder'} when you build, so there is nothing to copy by hand. Editing a file there is undone by the next build: change the manifest instead.</p>
+      <p class="muted small">This library brings its own C++. espLadder writes it into ${dir ? `<code>${esc(dir)}</code>` : 'the firmware lib folder'} when you build, so there is nothing to copy by hand. Editing a file there is undone by the next build: change the library definition instead.</p>
       <table class="lvargs">${files.map((f) => `<tr><td><code>${esc(f)}</code></td><td class="muted small">${(man.files[f].match(/\n/g) || []).length + 1} lines</td></tr>`).join('')}</table>
       <div class="muted small">Folder${folderList(man.files).length === 1 ? '' : 's'}: ${folderList(man.files).map((f) => `<code>${esc(f)}</code>`).join(', ')}</div>`;
   }

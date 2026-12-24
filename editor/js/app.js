@@ -28,6 +28,7 @@ import { buildMqttMap, MQTT_MODES, mqttTopicOf, strayBraces, mqttConnStatus } fr
 import { initTouch, initDrawer, touchLifted } from './touch.js';
 import { sendWifiOverUsb, WIFI_USB_FW } from './usbwifi.js';
 import { sendProgramOverUsb, pickUsbPort, usbProgSupported } from './usbprog.js';
+import { usbInfo, usbSetRun, USB_INFO_FW } from './usbinfo.js';
 import { readProjectOverUsb, PROJ_USB_FW } from './usbproj.js';
 import { spCheck, spText, spSummary, spStatus, SP_DEF_NTP } from './sparkplug.js';
 import { parseForceInput, forcesOnTag, clearTagForces, forceList, forceSlots, forceText, forceOf, setForce, clearForce, clearAllForces, forcedRefs, forces as forceArr, forcesOn, checkForce, canForce, normForce, forceText1, forceSummary, toggleTarget, MAX_FORCES, FORCE_FW, SET_FW } from './force.js';
@@ -181,9 +182,11 @@ const askConfirm = (title, text, ok = 'OK', danger = false) => askDialog({ title
 // Unpinned, it shows when an error arrives and hides itself a few seconds later. Pinned, it stays until closed.
 const con = { lines: [], pinned: false, open: false, timer: null, hover: false };
 try { con.pinned = localStorage.getItem('esp32-ladder-console-pin') === '1'; } catch { /* storage may be blocked */ }
-function cons(level, msg, show) {
+function cons(level, msg, show, fix) {
   const t = new Date();
-  con.lines.push({ level, msg, at: t.toLocaleTimeString([], { hour12: false }) });
+  let fx = null;
+  if (fix && fix.label && fix.run) { fx = { id: ++fixSeq, label: fix.label }; FIXES.set(fx.id, fix.run); }
+  con.lines.push({ level, msg, at: t.toLocaleTimeString([], { hour12: false }), fix: fx });
   if (con.lines.length > 200) con.lines.shift();
   if (level === 'error') queueMicrotask(updatePill);
   if (show || (con.open && level !== 'info')) { con.open = true; }
@@ -191,7 +194,11 @@ function cons(level, msg, show) {
   armConsoleHide();
 }
 // Only compile errors pop the console open (see changed and consoleErrors); other failures go to the log, the red pill and a toast
-const fail = (msg) => { cons('error', msg, false); toast(msg.length > 160 ? msg.slice(0, 157) + '...' : msg); };
+// acting > 0 while Download or Run/Stop runs: a problem that stops one of those opens the Console; any other problem only
+// adds to its count. fix: { label, run } puts a clickable fix at the end of the line.
+let acting = 0;
+const FIXES = new Map(); let fixSeq = 0;
+const fail = (msg, fix) => { cons('error', msg, acting > 0, fix); toast(msg.length > 160 ? msg.slice(0, 157) + '...' : msg); };
 function consoleErrors(list, title) {
   cons('error', title, !con.pinned);
   for (const e of list) cons('error', e.loc && !String(e.msg).startsWith(e.loc) ? `${e.loc}: ${e.msg}` : e.msg, !con.pinned);
@@ -219,7 +226,8 @@ function renderConsole() {
   body.innerHTML = head + con.lines.map((l) => {
     const h = helpFor(l.msg);
     const txt = esc(l.msg).replace(/\(error (\d+)\)/g, (m, n) => `<a class="conlink" data-help="err-${n}" title="Open Help">(error ${n})</a>`);
-    return `<div class="cl ${l.level}"><span class="ct">${esc(l.at)}</span> ${txt}${h && !/\(error \d+\)/.test(l.msg) && l.level !== 'info' ? hl(l.msg) : ''}</div>`;
+    const fx = l.fix && FIXES.has(l.fix.id) ? ` <a class="conlink fixlink" data-fix="${l.fix.id}" role="button" tabindex="0">${esc(l.fix.label)}</a>` : '';
+    return `<div class="cl ${l.level}"><span class="ct">${esc(l.at)}</span> ${txt}${fx}${h && !/\(error \d+\)/.test(l.msg) && l.level !== 'info' ? hl(l.msg) : ''}</div>`;
   }).join('');
   body.scrollTop = body.scrollHeight;
 }
@@ -232,8 +240,12 @@ function initConsole() {
     try { localStorage.setItem('esp32-ladder-console-pin', con.pinned ? '1' : '0'); } catch { /* ignore */ }
     renderConsole(); armConsoleHide();
   });
-  $('#conBody').addEventListener('click', (e) => { const a = e.target.closest('[data-help]'); if (a) openHelp(a.dataset.help); });
-  $('#conClear').addEventListener('click', () => { con.lines = []; renderConsole(); updatePill(); });
+  $('#conBody').addEventListener('click', (e) => {
+    const f = e.target.closest('[data-fix]');
+    if (f) { const run = FIXES.get(+f.dataset.fix); if (run) { FIXES.delete(+f.dataset.fix); renderConsole(); run(); } return; }
+    const a = e.target.closest('[data-help]'); if (a) openHelp(a.dataset.help);
+  });
+  $('#conClear').addEventListener('click', () => { con.lines = []; FIXES.clear(); renderConsole(); updatePill(); });
   $('#conClose').addEventListener('click', () => { con.open = false; renderConsole(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'F12' || (e.ctrlKey && e.key === '`')) { e.preventDefault(); con.open = !con.open; renderConsole(); armConsoleHide(); } });
   if (con.pinned) { con.open = true; renderConsole(); }
@@ -2190,7 +2202,8 @@ function renderDevice() {
   const b = board();
   $('#tab-device').innerHTML = `
 <div class="card"><h3>ESP32 over WiFi</h3>
-      <div class="fg"><label for="devHost">Device address</label><input id="devHost" value="${esc(project.deviceHost)}" spellcheck="false"${BOARD ? ' readonly title="This page is served by the controller, so this is always its own address"' : ''}></div>
+      <div class="fg"><label for="devHost">Device address</label><input id="devHost" value="${esc(project.deviceHost)}" spellcheck="false" readonly title="${BOARD ? 'This page is served by the controller, so this is always its own address' : 'The WiFi board picked beside Download. To type an address, pick Enter address... in that list.'}"></div>
+      ${BOARD ? '' : '<p class="muted small">Which board you talk to is picked in the list beside Download. This shows the address it uses over WiFi.</p>'}
       <div class="btngrid"><button data-act="devinfo">Check connection</button></div>
       <pre id="devinfo" class="console small">${esc(devInfoText)}</pre>
       ${BOARD ? '' : `<h4 class="sub">Editor on the board</h4>
@@ -2267,7 +2280,7 @@ function renderDevice() {
       <div class="btngrid"><button data-act="expbin">Build firmware .bin</button></div>
       <p class="muted small"><b>.bin</b>: the full espLadder firmware with your program built in, so it runs on first boot with no download. Build it for the board type chosen under Board; a different chip will not boot it. Send it to someone with an OTA tool, esptool or a web flasher, or use the WiFi update card below to send it to your own board. Online edit and Download still work after that.</p></div>
     <div class="card" id="cardOta"><h3>WiFi update options</h3>
-      <p class="muted small">Used when Upload via in the Firmware card is a WiFi device, or to send your own .bin file to the device address.</p>
+      <p class="muted small">Used when the board picked beside Download is a WiFi device, or to send your own .bin file to the device address.</p>
       <div class="fg"><label for="otaPw">OTA password</label><input id="otaPw" type="password" placeholder="only if one is set">
         <label for="otaFile">Upload a .bin file</label><input id="otaFile" type="file" accept=".bin">
         <label for="otaNew">Set or change password</label><input id="otaNew" type="password" placeholder="new password, empty clears"></div>
@@ -2276,11 +2289,10 @@ function renderDevice() {
     <div class="card" id="cardFirmware"><h3>Firmware (build and flash)</h3>
       <p id="helperState" class="muted small">Checking local helper...</p>
       <div class="fg"><span class="lbl">Board</span><span><b>${esc(b.name)}</b></span>
-        <span class="lbl">PlatformIO env</span><span><code>${esc(b.pioEnv)}</code></span>
-        <span class="lbl">Upload via</span><select id="fwPort"><option value="">USB: auto</option></select></div>
+        <span class="lbl">Sends to</span><span id="fwTarget" class="small">${esc(routeLabel(topRoute()))} (picked beside Download)</span></div>
       <div class="btngrid"><button data-act="fwbuild">Build</button><button class="primary" data-act="fwupload">Build and upload</button></div>
       <pre id="fwlog" class="console">${esc(fwLog)}</pre>
-      <p class="muted small">Pick USB or a WiFi device in Upload via. Over WiFi the board flashes itself and restarts, then runs the program that was built in; it needs firmware with WiFi update already on the board (flash it once by USB). You only need this to install the runtime the first time, or when library blocks change the firmware. Ladder changes download over WiFi without it.</p></div>`;
+      <p class="muted small">You do not need this card to get going: Download installs espLadder and the library firmware by itself when the board needs them. It is here to build by hand. Build and upload goes to the board picked beside Download. Over WiFi the board flashes itself and restarts, then runs the program that was built in; it needs firmware with WiFi update already on the board (flash it once by USB). You only need this to install the runtime the first time, or when library blocks change the firmware. Ladder changes download over WiFi without it.</p></div>`;
   propLayout();
   netReach();
   refreshHelper();
@@ -2313,7 +2325,7 @@ async function refreshHelper() {
 }
 
 // The top bar list: USB ports, then espLadder boards found on the network (WiFi), then actions.
-let usbPorts = [], wifiDevs = [], fwPortSel = '', discovering = false;
+let usbPorts = [], wifiDevs = [], discovering = false;
 // Boards that already run some other firmware with Arduino OTA: the first install of espLadder goes through it.
 const AOTA_KEY = 'esp32-ladder-aota';
 let aotaPw = '';
@@ -2380,17 +2392,18 @@ function topRoute() {
   const v = $('#portSel')?.value || '';
   return v === '__addr' || v === '__aota' ? portKeep : v;
 }
+// The Firmware card has no picker of its own: it says where Build and upload goes, which is the board picked beside Download.
+function routeLabel(r) {
+  if (!r) return usbPorts.length ? 'USB (the first espLadder port found)' : 'USB (plug the board in)';
+  if (r.startsWith('wifi:')) return `WiFi: ${r.slice(5)}`;
+  if (r.startsWith('aota:')) return `Arduino OTA board ${r.slice(5)}`;
+  return `USB: ${r}`;
+}
 function fillFwPort() {
-  const f = $('#fwPort');
-  if (!f) return;
-  const devs = wifiDevs.slice();
-  if ((isIp(project.deviceHost) || portKeep === 'wifi:' + project.deviceHost) && !devs.some((d) => d.ip === project.deviceHost)) devs.push({ ip: project.deviceHost });
-  f.innerHTML = '<option value="">USB: auto</option>' + usbPorts.map((p) => `<option value="${esc(p.port)}">USB: ${esc(p.port)} ${esc(p.desc)}</option>`).join('')
-    + devs.map((d) => `<option value="wifi:${esc(d.ip)}">WiFi: ${esc(d.ip)}${esc(devProgLabel(d.ip))}</option>`).join('') + aotaOptions();
-  // Upload via follows the picker beside Download, so the two never disagree about which board
-  // is being talked to. Picking something here instead (fwPortSel) sticks until the top bar changes.
-  const want = fwPortSel || topRoute();
-  f.value = [...f.options].some((o) => o.value === want) ? want : '';
+  const f = $('#fwTarget');
+  if (f) f.textContent = routeLabel(topRoute()) + ' (picked beside Download)';
+  const h = $('#devHost');
+  if (h && !BOARD) h.value = project.deviceHost;
 }
 // The board does not know the name of the project on it, so this computer remembers what it last sent to each address.
 const PROGNAMES_KEY = 'esp32-ladder-prog-names';
@@ -2421,15 +2434,17 @@ function drawPortList() {
     + usbPorts.map((p) => `<option value="${esc(p.port)}">USB: ${esc(p.port)} ${esc(p.desc)}</option>`).join('')
     + (devs.length ? '<optgroup label="WiFi devices">' + devs.map((d) => `<option value="wifi:${esc(d.ip)}" title="${esc((d.name || 'espLadder') + (d.prog || progNames()[d.ip] ? ' running ' + (d.prog || progNames()[d.ip]) : ''))}">WiFi: ${esc(d.ip)}${esc(devProgLabel(d.ip))}${d.fw && fwOutdated(d) ? '  (old firmware)' : ''}</option>`).join('') + '</optgroup>' : '')
     + aotaOptions() + `<option value="__aota">Arduino OTA board...</option><option value="__addr">Enter address...</option>`;
-  const want = portChosen ? portKeep : (keep || (devs.some((d) => d.ip === cur) ? 'wifi:' + cur : ''));
+  // a board whose definition lists no network is only reached over USB, so the list starts on USB for it
+  const want = portChosen ? portKeep : !boardNet() ? (usbPorts[0] ? usbPorts[0].port : '') : (keep || (devs.some((d) => d.ip === cur) ? 'wifi:' + cur : ''));
   if ([...sel_.options].some((o) => o.value === want)) sel_.value = want;
 }
 // Where Download sends the program: the route in the list, except that a list nobody has touched means the saved WiFi
 // address (the list shows it then). A USB port, or '' for "USB: auto", is only returned once the person picked USB.
+const boardNet = () => (board().network || []).length > 0;
 function downloadRoute() {
   const r = topRoute();
   if (r.startsWith('wifi:') || r.startsWith('aota:')) return r;
-  if (!portChosen && project.deviceHost) return 'wifi:' + project.deviceHost;
+  if (!portChosen && project.deviceHost && boardNet()) return 'wifi:' + project.deviceHost;
   return r;
 }
 // older than this editor expects, or too old to report a name
@@ -2442,7 +2457,7 @@ async function discoverDevices() {
   // the saved address is a name (like espladder.local) and a board with a known IP was found: use the IP
   if (!isIp(project.deviceHost)) {
     const h = String(project.deviceHost || '').toLowerCase().replace(/\.local$/, '');
-    const d = wifiDevs.find((x) => x.name && x.name.toLowerCase() === h) || (wifiDevs.length === 1 ? wifiDevs[0] : null);
+    const d = wifiDevs.find((x) => x.name && x.name.toLowerCase() === h);   // only the same board by name: never another one behind the user's back
     if (d && d.ip) useIp(d.ip);
   }
 }
@@ -2501,6 +2516,7 @@ function fwUpdatePrompt(info) {
   };
 }
 
+const busyOn = () => !!busyEl;
 // Busy panel: a spinner, the current step, the last build output line and the seconds so far (builds can take a minute)
 let busyEl = null, busyTimer = null, busyAt = 0;
 function busyShow(msg) {
@@ -2521,7 +2537,7 @@ function busyHide() {
   clearInterval(busyTimer); busyTimer = null;
   if (busyEl) busyEl.remove();
   busyEl = null;
-  const btn = $('#btnDownload'); if (btn) btn.disabled = false;
+  const btn = $('#btnDownload'); if (btn) btn.disabled = !!board().none;
 }
 let _lfBuf = '', _lfBRaf = 0, _lfSRaf = 0;
 function logFw(s) {
@@ -2555,7 +2571,7 @@ async function fwNow(action) {
   if (!helper || !helper.pio) return fail('Firmware build needs the local helper with PlatformIO (node helper/serve.js)');
   fwLog = '';
   logFw(`Starting ${action} for ${board().pioEnv}...\n`);
-  const via = $('#fwPort')?.value || '';
+  const via = topRoute();
   if (action === 'upload' && via.startsWith('aota:')) { const ok = await installViaAota(via.slice(5)); if (ok) drawPortList(); return; }
   if (action === 'upload' && via.startsWith('wifi:')) { project.deviceHost = via.slice(5); persist(); drawPortList(); await otaAct('otabuild'); return; }
   const code = await helperRun(action, board().pioEnv, via, logFw);
@@ -2579,7 +2595,9 @@ async function checkDevice() {
       } catch { /* ignore */ }
     }
     live.run = i.run;
+    if (boardRoute() === 'wifi') setDevState(i);
   } catch {
+    if (boardRoute() === 'wifi') setDevState(null);
     devInfoText = `Could not reach ${host}. Check power, that this computer is on the same network, or try the IP shown on the OLED.`;
   }
   const el = $('#devinfo');
@@ -2605,12 +2623,66 @@ async function editorAct(kind) {
   } catch (e) { say('Could not do that: ' + (e && e.message ? e.message : e)); }
 }
 
+// ---------- Run/Stop beside Download ----------
+// devState: what the picked board last said. known false means grey (no board, nothing answered yet, or it went away).
+// WiFi boards are asked every few seconds; a USB board when it is picked and after anything is sent to it, so the
+// port is not held open (a build or the serial monitor needs it).
+let devState = { known: false, run: false };
+function boardRoute() { const r = topRoute(); return r.startsWith('wifi:') ? 'wifi' : r.startsWith('aota:') ? 'aota' : 'usb'; }
+function renderRunStop() {
+  const bt = $('#btnRunStop');
+  if (!bt) return;
+  const st = mode === 'live' && live.ok ? { known: true, run: !!live.run } : devState;
+  const why = board().none ? 'No board picked yet (Controller Properties, Board)'
+    : boardRoute() === 'aota' ? 'Install espLadder on this board first (Download)'
+    : !st.known ? (boardRoute() === 'usb' ? 'The board on USB has not answered yet. Plug it in, or press Download.' : `No answer from ${project.deviceHost} yet`) : '';
+  bt.disabled = !!why;
+  bt.classList.toggle('isrun', !why && st.run);
+  bt.classList.toggle('isstop', !why && !st.run);
+  bt.title = why || (st.run ? 'Running. Click to stop the program.' : 'Stopped. Click to run the program.');
+  bt.setAttribute('aria-label', why ? 'Run or stop (not available)' : st.run ? 'Stop the program' : 'Run the program');
+}
+function setDevState(info) { devState = info ? { known: true, run: !!info.run } : { known: false, run: false }; renderRunStop(); }
+let usbPolling = false;
+async function pollUsbState() {
+  if (usbPolling || BOARD || board().none || boardRoute() !== 'usb') return;
+  helper = helper || await helperEnv();
+  if (!usbProgSupported(helper) || !(helper && helper.serial)) return;   // Web Serial only opens from a click
+  usbPolling = true;
+  try {
+    let port; try { port = await pickUsbPort(helper, topRoute()); } catch { port = null; }
+    if (!port) return setDevState(null);
+    const r = await usbInfo(port, 4000);
+    setDevState(r.ok ? r.info : null);
+  } finally { usbPolling = false; }
+}
+let wifiPollBusy = false;
+async function pollWifiState() {
+  if (wifiPollBusy || document.hidden || board().none || boardRoute() !== 'wifi' || mode === 'live' || busyOn()) return;
+  wifiPollBusy = true;
+  try { setDevState(await dev.getInfo(project.deviceHost)); } catch { setDevState(null); } finally { wifiPollBusy = false; }
+}
 async function runStop(on) {
-  const who = boardLabel(project.deviceHost);
+  if (on === undefined) on = !(mode === 'live' && live.ok ? live.run : devState.run);
+  const usb = boardRoute() === 'usb';
+  const where = usb ? `the board on ${topRoute() || 'USB'}` : project.deviceHost;
+  const who = usb ? '' : boardLabel(project.deviceHost);
   // Stop lets go of every output on a machine that may be running, so it asks, and says which board it means.
-  if (!on && !(await askConfirm('Stop the program', `Stop the program on ${project.deviceHost}${who ? ` (${who})` : ''}? Its outputs stop being driven.`, 'Stop', true))) return;
-  try { await dev.setRun(project.deviceHost, on); toast(`${on ? 'Running' : 'Stopped'} on ${project.deviceHost}`); } catch { fail(`Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`); }
-  checkDevice();
+  if (!on && !(await askConfirm('Stop the program', `Stop the program on ${where}${who ? ` (${who})` : ''}? Its outputs stop being driven.`, 'Stop', true))) return;
+  acting++;
+  try {
+    if (usb) {
+      helper = helper || await helperEnv();
+      let port; try { port = await pickUsbPort(helper, topRoute()); } catch (e) { return fail(e.message); }
+      if (!port) return toast('No USB port was picked');
+      const r = await usbSetRun(port, on);
+      if (!r.ok) return fail(r.text);
+      setDevState({ run: r.run }); toast(`${r.run ? 'Running' : 'Stopped'} on ${where}`);
+      return;
+    }
+    try { await dev.setRun(project.deviceHost, on); setDevState({ run: on }); toast(`${on ? 'Running' : 'Stopped'} on ${project.deviceHost}`); } catch { fail(`Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`); }
+    checkDevice();
+  } finally { acting--; }
 }
 
 // ---------- download and online edit ----------
@@ -2660,15 +2732,17 @@ async function pushProgramUsb(port) {
   const bytes = compileResult.bytes;
   const r = await sendProgramOverUsb(port, bytes, project.name, (t) => busyShow(t));
   if (!r.ok) {
-    fail(r.err === 9 ? 'The board firmware lacks a library this program uses. Build and upload the firmware over USB first (Controller > Firmware).'
-      : r.err === 10 ? 'A library on the board is an older version. Build and upload the firmware over USB first (Controller > Firmware).'
-      : typeof r.err === 'number' ? `The board rejected the program (error ${r.err}).` : r.text);
+    fail(r.err === 9 ? 'The board firmware lacks a library this program uses.'
+      : r.err === 10 ? 'A library on the board is an older version.'
+      : typeof r.err === 'number' ? `The board rejected the program (error ${r.err}).` : r.text,
+      r.err === 9 || r.err === 10 ? { label: 'Build and upload', run: () => download() } : undefined);
     return false;
   }
   cons('info', `Sent ${bytes.length} bytes over USB (program checksum ${r.crc}).`);
   cons('info', 'Over USB only the program is sent. The MQTT tag map, forces and the project copy kept on the board need a Download over WiFi, and a copy of the project from an earlier download no longer matches this program.');
   deviceSig = null; devicePushedCrc = null;   // the layout the board has is unknown until the editor reads it over WiFi
   toast(`Downloaded ${bytes.length} bytes over USB`);
+  setTimeout(pollUsbState, 1500);
   return true;
 }
 // Device tags are filled in by firmware 0.2.4 and newer; older firmware leaves them at 0.
@@ -3013,10 +3087,11 @@ async function ensureLibFirmware() {
 let downloading = false;
 async function download() {
   if (downloading) return toast('A download is already running');
-  downloading = true;
-  try { await downloadNow(); } finally { downloading = false; }
+  downloading = true; acting++;
+  try { await downloadNow(); } finally { downloading = false; acting--; }
 }
 async function downloadNow() {
+  if (board().none) return fail('Download needs a board: none is picked yet.', { label: 'Pick or add a board', run: () => openSection('Board') });
   if (!compileResult.ok) { consoleErrors(compileResult.errors, 'Download stopped: the program has errors'); tab = 'program'; return renderAll(); }
   // A USB port picked beside Download sends the program through the cable (through the helper's serial bridge, or Web Serial). Online mode stays on WiFi, it
   // polls the board over the network. The browser's own port picker (no helper) only opens from a click, so it comes before anything else is awaited.
@@ -3028,6 +3103,8 @@ async function downloadNow() {
     if (!usbProgSupported(helper)) return fail('Downloading over USB needs the espLadder helper with PlatformIO installed (or Chrome or Edge on localhost). Pick a WiFi board beside Download instead.');
     try { usbPort = await pickUsbPort(helper, route); } catch (e) { return fail(e.message); }
     if (!usbPort) return toast('No USB port was picked');
+    usbPort = await usbPrepare(usbPort);
+    if (!usbPort) return;
   }
   { const rt = topRoute(); if (!usb && rt.startsWith('aota:')) { if (!(await installViaAota(rt.slice(5)))) return; } }
   if (!usb && !(await ensureLibFirmware())) return;
@@ -3041,6 +3118,114 @@ async function downloadNow() {
     } catch { fail(`Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`); explainReset(project.deviceHost); }
   } finally { busyHide(); }
   checkDevice();
+}
+
+// ---------- Download over USB does whatever is missing ----------
+// In order: espLadder itself on a blank board, the WiFi login when the board definition lists WiFi, the library firmware,
+// and then (back in downloadNow) the program. Each step asks first. Declining one stops the Download with a Console line
+// that carries the fix. Resolves the port to send the program through (a fresh one when the board restarted), or null.
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+const wifiAskedFor = new Set();   // ports already asked about WiFi in this session ("USB only" is an answer)
+async function usbPort_() { try { return await pickUsbPort(helper, topRoute()); } catch { return null; } }
+async function waitUsbInfo(match, say) {
+  for (let i = 0; i < 30; i++) {
+    await sleepMs(i ? 2000 : 1500);
+    const port = await usbPort_();
+    if (!port) continue;
+    busyShow(say);
+    const r = await usbInfo(port, 3000);
+    if (r.ok && match(r.info)) return { port, info: r.info };
+  }
+  return null;
+}
+// Builds espLadder for the picked board (with this project's libraries) and uploads it over USB.
+async function usbInstallFirmware(why) {
+  helper = helper || await helperEnv();
+  if (!helper || !helper.pio) { fail('Installing espLadder needs the local helper with PlatformIO (node helper/serve.js).'); return null; }
+  let glue = null; try { glue = generateGlue(project); } catch { glue = null; }
+  fwLog = '';
+  busyShow(`Building espLadder for ${board().name} (the first build can take a few minutes)`);
+  try {
+    if (glue) await libApply(glue);
+    logFw(`${why}\\n`);
+    const code = await helperRun('upload', board().pioEnv, topRoute(), logFw);
+    if (code !== 0) { busyHide(); fail(`The firmware build or upload failed (exit ${code}). The reason is in the Firmware log.`, { label: 'Open the Firmware log', run: () => openSection('Firmware (build and flash)') }); return null; }
+    const need = (glue && glue.hashes) || {};
+    const back = await waitUsbInfo((i) => Object.keys(need).every((id) => String(i.libs?.[id]) === String(need[id])), 'Waiting for the board to start espLadder');
+    busyHide();
+    if (!back) { fail('The firmware was uploaded but the board did not answer over USB afterwards. Unplug it, plug it back in and press Download again.'); return null; }
+    cons('info', `espLadder ${back.info.fw} is on the board.`);
+    setDevState(back.info);
+    return back;
+  } catch (e) { busyHide(); fail('Installing the firmware failed: ' + e.message); return null; }
+}
+function askWifiUsb() {
+  return new Promise((resolve) => {
+    const m = $('#fwModal'), nt = project.net || {};
+    m.innerHTML = `<div class="dlbox"><h3>Put ${esc(board().name)} on your WiFi?</h3>
+      <p class="muted small">The board has no WiFi login yet. Type it here and it goes over the USB cable, then the board restarts and joins. With WiFi you can download, watch the program and run or stop it without the cable. You can also keep using USB only.</p>
+      <div class="fg"><label for="wuSsid">WiFi name (SSID)</label><input id="wuSsid" value="${esc(nt.wssid || '')}" spellcheck="false" autocomplete="off">
+        <label for="wuPass">Password</label><input id="wuPass" type="password" autocomplete="new-password"></div>
+      <p id="wuErr" class="small" style="color:var(--bad)"></p>
+      <div class="row"><button class="primary" id="wuSend">Send over USB</button><button id="wuSkip">USB only for now</button></div></div>`;
+    m.classList.remove('hidden');
+    const done = (v) => { m.classList.add('hidden'); m.innerHTML = ''; resolve(v); };
+    $('#wuSkip').onclick = () => done(null);
+    $('#wuSend').onclick = () => {
+      const ssid = $('#wuSsid').value.trim(), pass = $('#wuPass').value;
+      if (!ssid) { $('#wuErr').textContent = 'Type the WiFi name, or choose USB only for now.'; return; }
+      done({ ssid, pass });
+    };
+    $('#wuSsid').focus();
+  });
+}
+async function usbPrepare(port) {
+  const b = board();
+  busyShow('Asking the board on USB');
+  let r = await usbInfo(port, 6000);
+  busyHide();
+  if (!r.ok && !r.silent) { fail(r.text); return null; }
+  // 1. nothing espLadder answers: a blank board, other firmware, or espLadder too old to answer
+  if (!r.ok) {
+    const msg = `No espLadder firmware answered on ${topRoute() || 'the USB port'}. It is a blank board, runs something else, or has espLadder older than ${USB_INFO_FW}.`;
+    const yes = await askDialog({ title: 'Install espLadder on this board?', wide: true, ok: 'Install it', text: `${msg}\n\nDownload can build espLadder for ${b.name} and upload it over USB now, with this project's libraries. Whatever the board runs now is replaced. The first build takes a few minutes, later ones less.` });
+    if (!yes) { fail(msg, { label: 'Install it', run: () => download() }); return null; }
+    const back = await usbInstallFirmware(`Installing espLadder on ${b.name} over USB...`);
+    if (!back) return null;
+    port = back.port; r = { ok: true, info: back.info };
+  }
+  const info = r.info;
+  setDevState(info);
+  if (info.board && info.board !== b.id) cons('warn', `The board on USB was built as "${info.board}", and this project uses "${b.id}". If the pins differ, install espLadder for this board (Controller Properties, Firmware, Build and upload).`);
+  // 2. the WiFi login, only when the board definition lists WiFi
+  const key = topRoute() || 'auto';
+  if (hasWifi(b) && !info.wifiset && !wifiAskedFor.has(key)) {
+    wifiAskedFor.add(key);
+    const w = await askWifiUsb();
+    if (w) {
+      busyShow('Sending the WiFi login over USB');
+      const sr = await sendWifiOverUsb(w.ssid, w.pass, (t) => busyShow(t), 20000, helper, topRoute());
+      busyHide();
+      if (!sr.ok) fail(`WiFi details not sent: ${sr.text}`, { label: 'Send WiFi over USB', run: () => openSection('Network') });
+      else {
+        project.net = { ...(project.net || {}), wssid: w.ssid }; persist();
+        cons('info', `WiFi login sent. The board restarts and joins ${w.ssid}; its address shows in the list beside Download once it is found.`);
+        await sleepMs(1500);
+        port = (await usbPort_()) || port;
+      }
+    } else cons('warn', 'WiFi details not sent: the board is used over USB only for now.', false, { label: 'Send WiFi over USB', run: () => openSection('Network') });
+  }
+  // 3. library code the board does not have
+  let glue = null; try { glue = generateGlue(project); } catch { glue = null; }
+  const need = (glue && glue.hashes) || {};
+  const bad = ((glue && glue.ids) || []).filter((id) => String(info.libs?.[id]) !== String(need[id]));
+  if (bad.length) {
+    if (!(await confirmLibFirmware(bad, glue, topRoute()))) { fail('This board is missing library firmware, so the program was not sent.', { label: 'Build and upload', run: () => download() }); return null; }
+    const back = await usbInstallFirmware('Building the library firmware and uploading it over USB...');
+    if (!back) return null;
+    port = back.port;
+  }
+  return port;
 }
 
 // On entering Online mode: if the device runs what the editor has compiled, the layout is known and edits can be bumpless.
@@ -3319,7 +3504,7 @@ async function installLibFiles(man) {
     return;
   }
   if (!(helper.ver >= 7)) {
-    cons('warn', `${libFilesSummary(files)}: the running helper is older than this editor and cannot write library files. Close it and start node helper/serve.js again, then paste the manifest once more.`);
+    cons('warn', `${libFilesSummary(files)}: the running helper is older than this editor and cannot write library files. Close it and start node helper/serve.js again, then paste the library definition once more.`);
     toast('Restart the helper to install this library');
     return;
   }
@@ -3327,7 +3512,7 @@ async function installLibFiles(man) {
   // Everything already on disk and ours: nothing to ask. The glue still needs writing, which is quiet.
   const pre = helper.ver >= 13 ? await libPreview(files) : null;
   const nothingToWrite = !!pre && !pre.write && !pre.remove && !(pre.conflicts || []).length;
-  if (!nothingToWrite && !(await askDialog({ title: 'Write the library files', text: `This manifest brings ${libFilesSummary(files)}.\n\nThey will be written into:\n${where}\n\n${list}\n\nWrite them now?`, ok: 'Write them', wide: true }))) {
+  if (!nothingToWrite && !(await askDialog({ title: 'Write the library files', text: `This library definition brings ${libFilesSummary(files)}.\n\nThey will be written into:\n${where}\n\n${list}\n\nWrite them now?`, ok: 'Write them', wide: true }))) {
     cons('warn', 'The library source files were not written. They stay in the project and the next firmware build writes them.');
     return;
   }
@@ -3342,8 +3527,8 @@ async function installLibFiles(man) {
   };
   try { done(await libApply(glue)); } catch (e) {
     if (!e.conflicts) return fail('Library files: ' + e.message);
-    if (!(await askDialog({ title: 'A folder is already there', text: `${e.conflicts.join(', ')} already exists in\n${where}\nand espLadder did not put it there.\n\nOverwrite the files this manifest brings? Nothing else in that folder is touched, and there is no undo.`, ok: 'Overwrite', danger: true, wide: true }))) {
-      cons('warn', `Left ${e.conflicts.join(', ')} alone. The library will not build until the folder is removed or the manifest uses another name.`);
+    if (!(await askDialog({ title: 'A folder is already there', text: `${e.conflicts.join(', ')} already exists in\n${where}\nand espLadder did not put it there.\n\nOverwrite the files this library definition brings? Nothing else in that folder is touched, and there is no undo.`, ok: 'Overwrite', danger: true, wide: true }))) {
+      cons('warn', `Left ${e.conflicts.join(', ')} alone. The library will not build until the folder is removed or the library definition uses another name.`);
       return;
     }
     try { done(await libApply(glue, true)); } catch (e2) { fail('Library files: ' + e2.message); }
@@ -3355,18 +3540,19 @@ function renderLibs() {
   const rows = inst.map((l, i) => {
     const man = getManifest(project, l.id);
     const nset = man ? (man.settings || []).length : 0;
-    return `<tr><td><input data-iname="${i}" value="${esc(l.name)}" style="width:110px"></td><td>${esc(man ? manName(man) : l.id + ' (no manifest)')}</td><td class="small">${nset ? `${nset} setting${nset === 1 ? '' : 's'}` : '<span class="muted">none</span>'}</td>
+    const need = l.needBy && l.needBy === board().id ? ' <span class="regtag" title="The board definition asks for this library">needed by this board</span>' : '';
+    return `<tr><td><input data-iname="${i}" value="${esc(l.name)}" style="width:110px"></td><td>${esc(man ? manName(man) : l.id + ' (no library definition)')}${need}</td><td class="small">${nset ? `${nset} setting${nset === 1 ? '' : 's'}` : '<span class="muted">none</span>'}</td>
       <td class="small">${man ? man.functions.length : 0} functions</td><td class="c"><button class="mini rowmenu" data-lact="rowmenu" data-i="${i}" title="What you can do with this library">⋯</button></td></tr>`;
   }).join('');
   $('#tab-libs').innerHTML = `
     <div class="card"><h3>Libraries in this project</h3>
-      <p class="muted small">Each library gets a name. To add a new Arduino or PlatformIO library, ask your AI to write a manifest with the espladder-library-manifest skill, then use Paste a manifest. Its functions appear under Library in the insert bar. Settings are sent with the program, no firmware change needed for those. A new library (or new functions) needs one firmware build: Download notices when the board does not have it yet and offers to build and upload it for you.</p>
+      <p class="muted small">Each library gets a name. To add a new Arduino or PlatformIO library, ask your AI to write a library definition with the espladder-library-manifest skill, then use Paste a library definition. Its functions appear under Library in the insert bar. Settings are sent with the program, no firmware change needed for those. A new library (or new functions) needs one firmware build: Download notices when the board does not have it yet and offers to build and upload it for you.</p>
       ${inst.length ? `<table class="libtab"><tr><th>Name</th><th>Library</th><th>Settings</th><th></th><th></th></tr>${rows}</table>` : '<p class="muted">No libraries added yet.</p>'}
       ${libDir() ? `<p class="muted small">A library that brings its own C++ is written into <code>${esc(libDir())}</code> for you, so there is nothing to copy by hand. <button class="mini" data-lact="libopen">Open folder</button></p>` : ''}
       <div class="row"><button class="primary" data-lact="addlib">+ Add library...</button></div>
-      <div id="manbox" class="hidden"><p class="muted small">Paste a manifest your AI wrote. It describes the library's settings and the instructions it adds to the insert bar.</p>
+      <div id="manbox" class="hidden"><p class="muted small">Paste a library definition your AI wrote. It describes the library's settings and the instructions it adds to the insert bar.</p>
         <textarea id="manText" spellcheck="false" style="width:100%;height:160px;font:12px ui-monospace,Consolas,monospace"></textarea>
-        <div class="row"><button class="primary" data-lact="manok">Add from this manifest</button><button data-lact="manskill" title="Get the instructions your AI needs to write a manifest">Need the skill?</button><button data-lact="manclose">Close</button></div></div></div>`;
+        <div class="row"><button class="primary" data-lact="manok">Add from this library definition</button><button data-lact="manskill" title="Get the instructions your AI needs to write a library definition">Need the skill?</button><button data-lact="manclose">Close</button></div></div></div>`;
 }
 
 async function libEnvOk() {
@@ -3377,12 +3563,12 @@ async function libEnvOk() {
 const pioEnv = () => board().pioEnv;
 
 // Adds a library from a manifest object (a paste, or one from the shared registry): checked, then added to the project.
-function addManifest(m, settings) {
+function addManifest(m, settings, opt = {}) {
   const bad = checkManifest(m);
   if (bad.length) throw new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : ''));
   m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || [];
   if (BUILTIN[m.id]) throw new Error('That id is built in');
-  addInstance(m, settings);
+  addInstance(m, settings, opt);
   keepOnThisComputer(m);
   return m;
 }
@@ -3410,16 +3596,14 @@ async function addSavedLibrary(id) {
 }
 
 // ---------- libraries a board requires (boardcheck.js "requires") ----------
-// After a board is loaded the editor offers the libraries it asks for. The board is never held back by this: if a library
-// can't be added the user is told once and can dismiss it. Declining is remembered in the project (dismissedRequires), so
-// opening the same project again does not ask again. Picking the board again from the dropdown does ask again.
-// deliberate: the user just picked the board. false: a project was opened, or the board came from a device.
+// When a board is picked or loaded, the libraries it asks for are added by themselves and marked "needed by this board"
+// on the Libraries page. A library with custom code still asks first (the code runs on the board). A library that can't
+// be found goes to the Console with the reason; the board still works without it. The next Download puts them on the board.
 let requiresBusy = false;
-async function offerRequires(b, { deliberate = true } = {}) {
-  if (requiresBusy || !b) return;
+async function offerRequires(b) {
+  if (requiresBusy || !b || b.none) return;
   const unmet = unmetRequires(project, b);
   if (!unmet.length) return;
-  if (!deliberate && (project.dismissedRequires || []).includes(b.id)) return;
   requiresBusy = true;
   try {
     let reg = null, saved = [];
@@ -3429,43 +3613,29 @@ async function offerRequires(b, { deliberate = true } = {}) {
       if (helper) { try { const r = await registryList(); reg = { list: r.entries.filter((e) => e.kind === 'library'), revoked: (r.revoked || []).filter((x) => x.kind === 'library') }; } catch { reg = null; } }
     }
     const plan = planRequires(unmet, reg, saved);
-    // fetch what will be added, so the user sees any custom code warning before saying yes (a board can't skip the library review)
     const ready = [];
     for (const p of plan.add) {
       if (p.source === 'builtin') { ready.push({ ...p, man: BUILTIN[p.req.id], name: manName(BUILTIN[p.req.id]) }); continue; }
       try { const r = p.source === 'saved' ? await libStoreEntry(p.req.id) : await registryEntry('library', p.req.id); ready.push({ ...p, man: p.source === 'registry' && r.entry && r.entry.version ? { ...r.data, version: r.entry.version } : r.data, name: r.data.name, code: r.tier === 'source' || (r.review && r.review.length), review: r.review || [] }); }
-      catch { plan.missing.push({ req: p.req, why: 'it could not be fetched from the shared library' }); }
+      catch { plan.missing.push({ req: p.req, why: 'it could not be fetched from the shared libraries' }); }
     }
-    const lines = [];
-    if (ready.length) {
-      lines.push(`${b.name} needs ${ready.length === 1 ? 'this library' : 'these libraries'}:`);
-      for (const r of ready) lines.push(`  - ${r.name}${r.source === 'saved' ? ' (saved on this computer)' : ''}${r.code ? ' (includes custom code)' : ''}`);
-      const flagged = ready.filter((r) => r.code);
-      if (flagged.length) {
-        const how = flagged.every((r) => r.source === 'registry') ? 'It is signed by the registry owner and matches what was published, but read what it does before you rely on it.'
-          : flagged.every((r) => r.source === 'saved') ? 'It is the copy saved on this computer when it was added before. Read what it does before you rely on it.'
-          : 'Read what it does before you rely on it.';
-        lines.push('', `Custom code is built into your firmware and runs on your board. ${how}`);
-        for (const r of flagged) for (const x of r.review.slice(0, 5)) lines.push(`  - ${r.name}: ${x}`);
-      }
-    }
-    if (plan.missing.length) {
-      if (lines.length) lines.push('');
-      lines.push(ready.length ? 'Could not add:' : `${b.name} needs ${plan.missing.length === 1 ? 'a library' : 'libraries'} that could not be added:`);
-      for (const m of plan.missing) lines.push(`  - ${m.req.id}: ${m.why}`);
-      lines.push('', 'The board still works. Add the missing library from Libraries when it is available.');
-    }
-    const remember = () => { project.dismissedRequires = [...new Set([...(project.dismissedRequires || []), b.id])]; persist(); };
-    if (!ready.length) { await askDialog({ title: `${b.name} needs more`, text: lines.join('\n'), ok: 'OK', cancel: '', wide: true }); remember(); return; }
-    const yes = await askDialog({ title: `${b.name} needs libraries`, text: lines.join('\n'), ok: ready.length === 1 ? 'Add it' : 'Add them', cancel: 'Not now', wide: true });
-    if (!yes) { remember(); return; }
+    const added = [];
     for (const r of ready) {
+      if (r.code) {
+        const how = r.source === 'registry' ? 'It is signed by the registry owner and matches what was published, but read what it does before you rely on it.'
+          : r.source === 'saved' ? 'It is the copy saved on this computer when it was added before. Read what it does before you rely on it.' : 'Read what it does before you rely on it.';
+        const text = [`${b.name} needs the library ${r.name}. It includes custom code, which is built into your firmware and runs on your board. ${how}`, '', ...r.review.slice(0, 5).map((x) => `  - ${x}`)].join('\n');
+        if (!(await askDialog({ title: `Add ${r.name}?`, text, ok: 'Add it', cancel: 'Leave it out', wide: true }))) { cons('warn', `${r.name} was left out. ${b.name} needs it; add it from Libraries when you want it.`); continue; }
+      }
       try {
         const settings = requiredSettings(r.man, r.req);
-        if (r.source === 'builtin') addInstance(r.man, settings);
-        else { const added = addManifest(r.man, settings); await installLibFiles(added); }
-      } catch (err) { toast(`Library ${r.req.id}: ${err.message}`); }
+        if (r.source === 'builtin') addInstance(r.man, settings, { needBy: b.id, quiet: true });
+        else { const m = addManifest(r.man, settings, { needBy: b.id, quiet: true }); await installLibFiles(m); }
+        added.push(r.name);
+      } catch (err) { cons('warn', `Library ${r.req.id} (needed by ${b.name}) was not added: ${err.message}`); }
     }
+    for (const m of plan.missing) cons('warn', `${b.name} needs the library ${m.req.id}, but ${m.why}. The board still works; add the library from Libraries when it is available.`);
+    if (added.length) toast(`Added ${added.join(', ')}, needed by ${b.name}. The next Download puts ${added.length === 1 ? 'it' : 'them'} on the board.`);
   } finally { requiresBusy = false; }
 }
 
@@ -3504,15 +3674,27 @@ function browseShared(kind, back) {
   });
 }
 
-function addInstance(man, settings) {
+// opt.needBy: the id of the board that asked for it (shown as "needed by this board"). opt.quiet: no next-steps note.
+function addInstance(man, settings, opt = {}) {
   snap();
   project.manifests = project.manifests || {};
   if (!BUILTIN[man.id]) project.manifests[man.id] = man;
   const i = newLibInstance(project, man);
   if (settings) Object.assign(i.settings, settings);
+  if (opt.needBy) i.needBy = opt.needBy;
   project.libs.push(i);
   changed();
-  toast(`Added ${i.name}. Its functions are under Library in the insert bar.`);
+  if (!opt.quiet) libNextSteps(i, man);
+}
+// After adding a library: what happens next, in one place.
+function libNextSteps(inst, man) {
+  const set = (man.settings || []).length;
+  const fw = !BUILTIN[man.id] || ['pulse', 'ain', 'aout', 'oled'].includes(man.id);
+  askDialog({ title: `Added ${inst.name}`, ok: 'OK', cancel: '', wide: false, text: [
+    set ? `- Its settings (${(man.settings || []).map((x) => x.name).join(', ')}) are on the Libraries page: click ${inst.name} in the left panel.` : '- It has no settings.',
+    `- Its instructions are in the insert bar under Library > ${inst.name}, and in Insert > Library functions.`,
+    fw ? '- The next Download builds it into the board\'s firmware and puts it on the board (it asks first, and takes a minute or two the first time).' : '- The next Download sends it with the program.',
+  ].join('\n') });
 }
 
 // "Add board" popup: paste a board definition written by an AI (skill espladder-board-definition).
@@ -3704,38 +3886,50 @@ function openAddBoard(editId) {
 }
 
 // "Add library" popup: a searchable list of the libraries that can be added, each with an Add button.
+// "Add a library": one list. The features built into espLadder's firmware, the libraries in this project, the ones saved
+// on this computer, and the shared libraries (when the registry answers), with "Add your own..." at the bottom for a
+// library definition written by an AI. No third-party library ships with the app.
 function openAddLibrary() {
   const m = $('#fwModal');
+  const nInstr = (man) => { const n = (man.functions || []).length; return `${n} instruction${n === 1 ? '' : 's'}`; };
   const mine = Object.values(project.manifests || {}).filter((x) => !BUILTIN[x.id]);
   const rows = [
-    ...(board().oled ? [{ man: OLED_MANIFEST, once: true, desc: '128x64 OLED screen: clear, text, numbers, lines, boxes, progress bars, brightness' }] : []),
-
-    { man: PULSE_MANIFEST, desc: 'Count pulses and measure frequency, pulse width and period on a GPIO pin (one per signal)' },
-    { man: AIN_MANIFEST, desc: 'Analog input: raw reading, millivolts and scaling to engineering units (one per signal)' },
-    { man: AOUT_MANIFEST, desc: 'PWM or DAC analog output set as a percentage (one per output)' },
-    ...mine.map((man) => ({ man, desc: `From a manifest in this project (${(man.functions || []).length} instruction${(man.functions || []).length === 1 ? '' : 's'})` })),
+    ...(board().oled ? [{ man: OLED_MANIFEST, once: true, src: 'Built into espLadder', desc: '128x64 OLED screen: clear, text, numbers, lines, boxes, progress bars, brightness' }] : []),
+    { man: PULSE_MANIFEST, src: 'Built into espLadder', desc: 'Count pulses and measure frequency, pulse width and period on a GPIO pin (one per signal)' },
+    { man: AIN_MANIFEST, src: 'Built into espLadder', desc: 'Analog input: raw reading, millivolts and scaling to engineering units (one per signal)' },
+    { man: AOUT_MANIFEST, src: 'Built into espLadder', desc: 'PWM or DAC analog output set as a percentage (one per output)' },
+    ...mine.map((man) => ({ man, src: 'In this project', desc: man.description || nInstr(man) })),
   ];
   const has = (id) => (project.libs || []).some((l) => l.id === id);
-  // libraries kept on this computer that this project does not have yet, filled in when the helper answers
+  const known = () => new Set(rows.map((r) => r.man.id));
+  let note = 'Looking for libraries saved on this computer and shared ones...';
+  // filled in when the helper answers: saved on this computer, then the shared registry
   (async () => {
     try {
       helper = helper || await helperEnv();
-      if (!helper || !(helper.ver >= 12)) return;
-      const mineIds = new Set([...Object.keys(project.manifests || {}), ...Object.keys(BUILTIN)]);
-      for (const e of await libStoreList()) if (!mineIds.has(e.id)) rows.push({ man: { id: e.id, name: e.name, version: e.version }, saved: true, desc: `Saved on this computer (${e.functions} instruction${e.functions === 1 ? '' : 's'})` });
-      if ($('#alRows') && $('#alSearch')) draw($('#alSearch').value);
-    } catch { /* no helper or no saved libraries: the list stays as it is */ }
+      if (!helper) { note = 'Saved and shared libraries need the espLadder helper.'; return; }
+      if (helper.ver >= 12) {
+        try { for (const e of await libStoreList()) if (!known().has(e.id)) rows.push({ man: { id: e.id, name: e.name, version: e.version }, saved: true, src: 'Saved on this computer', desc: `${e.functions} instruction${e.functions === 1 ? '' : 's'}` }); } catch { /* none saved */ }
+      }
+      try {
+        const r = await registryList();
+        for (const e of r.entries.filter((x) => x.kind === 'library')) if (!known().has(e.id)) rows.push({ man: { id: e.id, name: e.name, version: e.version }, reg: e, src: 'Shared' + (e.author ? ` by ${e.author}` : ''), desc: e.description || '' });
+        note = '';
+      } catch { note = 'The shared libraries could not be reached right now.'; }
+    } finally { if ($('#alRows') && $('#alSearch')) draw($('#alSearch').value); }
   })();
   const draw = (q) => {
     const k = (q || '').trim().toLowerCase();
-    const list = rows.filter((r) => !k || `${r.man.name} ${r.man.id} ${r.desc} ${(r.man.functions || []).map((f) => f.name).join(' ')}`.toLowerCase().includes(k));
+    const list = rows.filter((r) => !k || `${r.man.name} ${r.man.id} ${r.desc} ${r.src} ${(r.man.functions || []).map((f) => f.name).join(' ')}`.toLowerCase().includes(k));
     $('#alRows').innerHTML = list.map((r) => {
       const added = r.once && has(r.man.id);
-      return `<tr><td><b>${esc(manName(r.man))}</b></td><td class="small">${esc(r.desc)}</td><td class="r">${added ? '<span class="muted small">Added</span>' : `<button class="primary" data-al="${esc(r.man.id)}">Add</button>`} <button class="mini rowmenu" data-alm="${esc(r.man.id)}" title="More about this library" aria-label="More about ${esc(manName(r.man))}">⋯</button></td></tr>`;
-    }).join('') + `<tr><td><b>Your own library</b><div class="muted small">Arduino or PlatformIO</div></td><td class="small">Ask your AI to write a manifest with the espladder-library-manifest skill, then paste it here.</td><td class="r"><button data-al="__paste">Paste a manifest...</button><button data-al="__skill" title="Get the instructions your AI needs to write a manifest">Need the skill?</button></td></tr>`;
+      const tag = r.reg && r.reg.tier === 'source' ? ' <span class="regtag warn" title="Carries C++ that is built into your firmware. You are asked before it is added.">custom code</span>' : '';
+      return `<tr><td><b>${esc(manName(r.man))}</b>${tag}<div class="muted small">${esc(r.src)}</div></td><td class="small">${esc(r.desc)}</td><td class="r">${added ? '<span class="muted small">Added</span>' : `<button class="primary" data-al="${esc(r.man.id)}">Add</button>`} <button class="mini rowmenu" data-alm="${esc(r.man.id)}" title="More about this library" aria-label="More about ${esc(manName(r.man))}">⋯</button></td></tr>`;
+    }).join('') + (note ? `<tr><td colspan="3" class="muted small">${esc(note)}</td></tr>` : '')
+      + `<tr><td><b>Add your own...</b><div class="muted small">Any Arduino or PlatformIO library</div></td><td class="small">Ask your AI to write a library definition with the espladder-library-manifest skill, then paste it here.</td><td class="r"><button data-al="__paste">Paste a library definition...</button><button data-al="__skill" title="Get the instructions your AI needs to write a library definition">Need the skill?</button></td></tr>`;
   };
-  m.innerHTML = `<div class="dlbox" style="max-width:720px;width:92vw"><h3>Add a library</h3>
-    <div class="row"><input id="alSearch" placeholder="Search libraries" spellcheck="false" autocomplete="off" style="flex:1"><button id="alBrowse" title="Libraries other people have shared, ready to add">Browse shared libraries...</button></div>
+  m.innerHTML = `<div class="dlbox" style="max-width:760px;width:92vw"><h3>Add a library</h3>
+    <div class="row"><input id="alSearch" placeholder="Search libraries" spellcheck="false" autocomplete="off" style="flex:1"></div>
     <div style="max-height:52vh;overflow:auto"><table class="libtab" style="width:100%"><tr><th>Library</th><th>What it does</th><th></th></tr><tbody id="alRows"></tbody></table></div>
     <div class="row"><button id="alClose">Close</button></div></div>`;
   m.classList.remove('hidden');
@@ -3745,21 +3939,33 @@ function openAddLibrary() {
   document.addEventListener('keydown', key, true);
   m.onmousedown = (e) => { if (e.target === m) close(); };
   $('#alClose').onclick = close;
-  $('#alBrowse').onclick = async () => { helper = helper || await helperEnv(); close(); browseShared('library', () => openAddLibrary()); };
   $('#alSearch').addEventListener('input', (e) => draw(e.target.value));
   $('#alSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#alRows button.primary[data-al]')?.click(); } });  // Enter adds the first match
   m.onclick = async (e) => {
     const more = e.target.closest('[data-alm]');
     if (more) { const r = rows.find((x) => x.man.id === more.dataset.alm); if (r) menuUnder(more, [{ label: 'About', fn: () => libAbout(r.man) }]); return; }
-    const b = e.target.closest('[data-al]'); if (!b) return;
+    const b = e.target.closest('[data-al]'); if (!b || b.disabled) return;
     const id = b.dataset.al;
     if (id === '__paste') { close(); $('#manbox')?.classList.remove('hidden'); if ($('#manText')) { $('#manText').value = ''; $('#manText').focus(); } return; }
     if (id === '__skill') { close(); openSkillPopup('espladder-library-manifest'); return; }
     const r = rows.find((x) => x.man.id === id); if (!r) return;
+    const swap = (added) => { if (added) rows.splice(rows.indexOf(r), 1, { man: added, src: 'In this project', desc: added.description || nInstr(added) }); };
     if (r.saved) {
       b.disabled = true;
-      const added = await addSavedLibrary(id);
-      if (added) { rows.splice(rows.indexOf(r), 1, { man: added, desc: `From a manifest in this project (${(added.functions || []).length} instruction${(added.functions || []).length === 1 ? '' : 's'})` }); }
+      swap(await addSavedLibrary(id));
+      if ($('#alSearch')) draw($('#alSearch').value);
+      return;
+    }
+    if (r.reg) {
+      b.disabled = true; b.textContent = 'Checking...';
+      try {
+        const x = await registryEntry('library', id);
+        if (x.tier === 'source' || (x.review && x.review.length)) {
+          const why = (x.review || []).slice(0, 5).map((y) => '- ' + y).join('\n');
+          if (!(await askDialog({ title: `${r.man.name} includes custom code`, text: `This library carries C++ that will be built into your firmware and run on your board.\n\nIt is signed by the registry owner and matches what was published, but read what it does before you rely on it.${why ? `\n\nFlagged for a closer look:\n${why}` : ''}`, ok: 'Add anyway', wide: true }))) { draw($('#alSearch').value); return; }
+        }
+        if (await installSharedLibrary(x.data, x.entry)) swap(project.manifests[x.data.id]);
+      } catch (err) { toast(`${r.man.name}: ${err.message}`); }
       if ($('#alSearch')) draw($('#alSearch').value);
       return;
     }
@@ -3801,7 +4007,7 @@ async function onLibsClick(e) {
       { label: `Settings (${nset})...`, fn: () => libOpenPage(i), disabled: !nset },
       { label: 'About', fn: () => libAbout(man), disabled: !man },
       { sep: true },
-      { label: 'Show the manifest', fn: () => libShowManifest(i) },
+      { label: 'Show the library definition', fn: () => libShowManifest(i) },
       { sep: true },
       { label: 'Remove from this project', danger: true, fn: () => libRemove(i) },
     ]);
@@ -3816,7 +4022,7 @@ async function onLibsClick(e) {
   else if (a === 'libopen') { try { await libReveal(); } catch (err) { fail('Could not open the folder: ' + err.message); } }
   else if (a === 'manok') {
     let added = null;
-    try { added = addManifest(JSON.parse($('#manText').value)); } catch (err) { toast('Manifest: ' + err.message); }
+    try { added = addManifest(JSON.parse($('#manText').value)); } catch (err) { toast('Library definition: ' + err.message); }
     if (added) await installLibFiles(added);
   }
 }
@@ -3917,6 +4123,7 @@ function syncTop() {
     bl.map((b) => `<option value="${b.id}" ${b.id === project.board ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
   $('#boardNone').classList.toggle('hidden', !board().none);
   $('#btnEditBoard').disabled = !!board().none;
+  if (!BOARD) drawPortList();
   $('#btnDownload').disabled = !!board().none;
   $('#btnDownload').title = board().none ? 'Pick or add a board first (Controller Properties, Board)' : 'Compile and send the program to the ESP32';
   $('#modeSeg').value = mode;
@@ -3948,6 +4155,7 @@ function updatePill() {
   // Any error line in the Console turns the status red, whatever the mode
   const ce = con.lines.filter((l) => l.level === 'error').length;
   if (ce) { p.className = 'pill bad'; p.textContent = p.textContent.replace(/ \u25BE$/, '') + ` \u00B7 ${ce} console error${ce > 1 ? 's' : ''} \u25BE`; }
+  renderRunStop();
 }
 
 // Back button (top left of the work area): returns to the page you were on before the current one
@@ -4144,7 +4352,7 @@ function openPrefs() {
 }
 // ---------- menu bar ----------
 // Everything the app can do has a home here, so nothing is reachable only by right-click or by a tooltip.
-// The toolbar keeps the things you reach for constantly (Download, Run, Stop, mode, the common instructions);
+// The toolbar keeps the things you reach for constantly (Download, Run/Stop, mode, the common instructions);
 // the menus name them too, with their shortcuts.
 const menuAt = (id, items) => menuUnder($(id), items);
 // Row menus in tables and cards use this: the menu hangs under the button that opened it.
@@ -4296,20 +4504,14 @@ function openInsertMenu() { menuAt('#btnInsert', insertItems(true)); }
 function openControllerMenu() {
   const nForced = forceArr(project).length;
   menuAt('#btnCtl', [
-    { label: 'Download', fn: download },
-    { label: 'Run', fn: () => runStop(true) },
-    { label: 'Stop', fn: () => runStop(false), danger: true },
-    { sep: true },
-    { label: 'Check connection', fn: () => { openDevice(); openSection('ESP32 over WiFi'); } },
     { label: 'Restart controller...', fn: restartController },
     { label: 'Read program from controller...', fn: readFromController },
-    { label: 'Compact the data table and download...', fn: compactAndDownload },
     { sep: true },
     { label: `Forces enabled${nForced ? ` (${nForced})` : ''}`, check: forcesOn(project), fn: () => toggleForces(!forcesOn(project)), disabled: !nForced },
     { label: 'Force list...', fn: () => goTab('forces') },
     { label: 'Remove all forces', fn: removeAllForces, disabled: !nForced, danger: true },
     { sep: true },
-    { label: 'Properties...', fn: openDevice },
+    { label: 'Controller Properties...', fn: openDevice },
   ]);
 }
 
@@ -4335,7 +4537,7 @@ function loadText(text) {
     if (p.format !== 'esp32-ladder' || !(Array.isArray(p.rungs) || Array.isArray(p.programs)) || !Array.isArray(p.tags)) throw new Error('not a ladder project');
     snap(); project = adopt(p); project.libs = project.libs || []; sel = null; fileHandle = null; changed();
     toast('Project loaded');
-    offerRequires(board(), { deliberate: false });
+    offerRequires(board());
     return true;
   } catch (e) { toast('Could not open that project: ' + e.message); return false; }
 }
@@ -4698,7 +4900,7 @@ function renderSide() {
   $('#taskName').innerHTML = `Main Task <small>scan ${esc(project.scanMs || 10)} ms</small>`;
   $('#taskName').title = 'Right-click to set the scan time';
   const libs = project.libs || [];
-  $('#treeLibs').innerHTML = libs.length ? libs.map((l, i) => `<div class="treeitem link" role="button" tabindex="0" data-go="libview" data-lib="${i}" title="Open ${esc(l.name)}: settings, functions and the library code">${esc(l.name)}</div>`).join('') : '<div class="treeitem">none added</div>';
+  $('#treeLibs').innerHTML = libs.length ? libs.map((l, i) => `<div class="treeitem link" role="button" tabindex="0" data-go="libview" data-lib="${i}" title="Open ${esc(l.name)}: settings, functions and the library code${l.needBy && l.needBy === board().id ? ' (needed by this board)' : ''}">${esc(l.name)}${l.needBy && l.needBy === board().id ? ' <small>board</small>' : ''}</div>`).join('') : '<div class="treeitem">none added</div>';
   const phys = project.tags.filter((t) => (t.type || 'BOOL') === 'BOOL' && t.kind !== 'memory');
   const row = (t) => `<div class="treeitem link" role="button" tabindex="0" data-go="tags" title="${esc(t.kind)} on ${esc(pinLabel(b, t.pin))}">${esc(t.name)} <small>${esc(pinLabel(b, t.pin))}</small></div>`;
   const ins = phys.filter((t) => t.kind === 'input'), outs = phys.filter((t) => t.kind === 'output');
@@ -4858,7 +5060,7 @@ async function init() {
     if (v === '__aota') {
       e.target.value = portKeep;
       const ip = await askAota(aotaIps()[0] || '');
-      if (ip) { aotaAdd(ip); portKeep = 'aota:' + ip; portChosen = false; setUsbPref(null); fwPortSel = portKeep; drawPortList(); $('#portSel').value = portKeep; fillFwPort(); toast(`Press Download to install espLadder on ${ip}`); }
+      if (ip) { aotaAdd(ip); portKeep = 'aota:' + ip; portChosen = false; setUsbPref(null); drawPortList(); $('#portSel').value = portKeep; fillFwPort(); toast(`Press Download to install espLadder on ${ip}`); }
       return;
     }
     if (v === '__addr') {
@@ -4871,13 +5073,17 @@ async function init() {
       }
       return;
     }
-    portKeep = v; fwPortSel = '';  // the Firmware card follows the top bar again
+    portKeep = v; devState = { known: false, run: false }; renderRunStop();
     portChosen = !v.startsWith('wifi:'); setUsbPref(portChosen ? v : null);   // a USB port (or "USB: auto") is remembered across reloads
     if (v.startsWith('wifi:')) { await pickDevice(v.slice(5)); fillFwPort(); return; }
     fillFwPort();
+    pollUsbState();
   });
   refreshHelper();
-  // Run and Stop are Controller menu items only (owner: "almost never use"). Download stays on the toolbar.
+  // Run/Stop sits beside Download: red square when running, green triangle when stopped, grey when unknown.
+  $('#btnRunStop').addEventListener('click', () => runStop());
+  setInterval(pollWifiState, 5000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollWifiState(); });
   $('#fileIn').addEventListener('change', (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; });
   renderPaletteButtons();
   $('#palette').addEventListener('click', (e) => { if (suppressClick) return; const b = e.target.closest('[data-ins]'); if (b) insertInstr(b.dataset.ins); });
@@ -4988,7 +5194,6 @@ async function init() {
     // A typed Device address is kept when you leave the box, not only when you press one of the card's buttons.
     if (e.target.id === 'devHost') { project.deviceHost = e.target.value.trim() || 'espladder.local'; persist(); drawPortList(); return; }
     // Picking a different route in the Firmware card overrides the top bar until the top bar changes.
-    if (e.target.id === 'fwPort') { fwPortSel = e.target.value; return; }
     if (e.target.id === 'wnFixed') { $('#wnFixRest').hidden = !e.target.checked; readNetFields(); netReach(); return; }
     if (/^ap(Mode|Bake)$/.test(e.target.id)) { readNetFields(); netReach(); return; }
     if (e.target.id === 'mqAnn') { $('#mqAnnRest').hidden = !e.target.checked; mqBaseShow(); return; }
@@ -5144,7 +5349,7 @@ async function init() {
   if (BOARD) { $('#portSel').style.display = 'none'; project.deviceHost = location.host; }
   changed(true);
   if (BOARD) boardStart(hadSaved).then(restoreMode); else restoreMode();
-  if (hadSaved) offerRequires(board(), { deliberate: false });
+  if (hadSaved) offerRequires(board());
 }
 
 // First thing on a page the board serves: the controller is the one it was loaded from, and a browser that has no
@@ -5169,7 +5374,7 @@ async function boardStart(hadSaved) {
   } else if (info.hasProgram) {
     cons('info', 'The controller runs a program, but it has no stored project (it was loaded before it kept one), so only a blank project could be opened. Download once from the computer to give it one.');
   }
-  if (info.board && allBoards().some((b) => b.id === info.board)) { project.board = info.board; changed(); offerRequires(board(), { deliberate: false }); }
+  if (info.board && allBoards().some((b) => b.id === info.board)) { project.board = info.board; changed(); offerRequires(board()); }
 }
 
 // Online is remembered across a reload (owner: a refresh dropped him back to Edit and he lost the live view).

@@ -111,7 +111,7 @@ export function resolveLib(project, el) {
   const inst = getInstance(project, el.lib);
   if (!inst) return { error: `uses library "${el.lib || '?'}" which is not added (Libraries tab)` };
   const man = getManifest(project, inst.id);
-  if (!man) return { error: `library "${inst.id}" has no manifest` };
+  if (!man) return { error: `library "${inst.id}" has no library definition` };
   const fnIndex = man.functions.findIndex((f) => f.id === el.fn);
   if (fnIndex < 0) return { error: `library ${inst.name} has no function "${el.fn}"` };
   return { inst, index: instIndex(project, el.lib), man, fn: man.functions[fnIndex], fnIndex };
@@ -120,7 +120,7 @@ export function resolveLib(project, el) {
 // Hash of what the VM and firmware must agree on: id, settings and the function signatures (not the C++ code).
 export function checkManifest(m) {
   const bad = [];
-  if (!m || typeof m !== 'object') return ['Not a manifest'];
+  if (!m || typeof m !== 'object') return ['Not a library definition'];
   if (!m.id || !/^[a-z][a-z0-9_]*$/i.test(m.id)) bad.push('id must be letters, digits, underscore');
   if (!m.name) bad.push('name is missing');
   bad.push(...checkLibFiles(m.files));

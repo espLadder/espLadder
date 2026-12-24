@@ -352,7 +352,7 @@ export function emptyProject(board) {
   });
 }
 export const BOARD_EDITOR_FW = '0.2.24';  // firmware that can store and serve the editor page (POST /api/editor, GET /)
-export const EDITOR_FW = '0.2.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
+export const EDITOR_FW = '0.3.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
 export const MQTT_DEV_FW = '0.2.23';  // device sources 14 to 17 (MQTT status) need at least this firmware
 export const CORE_LOAD_FW = '0.2.18';  // device source 13 (Library core busy) needs at least this firmware
 export const RETAIN_FW = '0.2.21';   // retained tag values (NVS save/restore across power cycles)

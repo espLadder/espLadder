@@ -10,7 +10,7 @@ export const START = [
   { id: 'gs-need', title: 'What you need',
     paras: [
       'If you installed espLadder, double click it: that is all you need to edit programs and try them in Simulate mode, with no board. Running it from the source folder instead needs Node 18 or newer, then node helper/serve.js and http://localhost:9091.',
-      'To load a program onto a real board you also need a USB cable for the first time, and PlatformIO (the VS Code extension is fine) to install the espLadder runtime on the board. After that first flash, programs and firmware updates go over WiFi.',
+      'To load a program onto a real board you also need a USB cable for the first time, PlatformIO (the VS Code extension is fine) to install the espLadder runtime on the board, and a board definition: espLadder has no boards built in. After that first flash, a board whose definition lists WiFi takes programs and firmware updates over WiFi; one with no network keeps using the cable.',
     ] },
   { id: 'gs-try', title: '1. Try it with no board',
     steps: [
@@ -21,25 +21,24 @@ export const START = [
     ] },
   { id: 'gs-board', title: '2. Set up a real board (first time only)',
     steps: [
-      'Connect the board by USB. Open the Controller menu, choose Properties, and pick your board in Board. If it is not listed, use Add board.',
-      'In Properties, open the Firmware card. Under Upload via pick the USB port, then click Build and upload. This installs the espLadder runtime. It takes a few minutes the first time.',
-      'A board with no WiFi set starts its own hotspot called espLadder-xxxx (password ladder123). Join it with this computer.',
-      'In Properties, open Connection and set Device address to 192.168.4.1. Then open Network, type your WiFi name and password under Join your WiFi, and click Send. The board restarts and joins your network. If the board has a screen, it shows its new address.',
-      'Close Properties. Next to the Download button there is a list. Your board should appear under WiFi devices. Pick it. If it is missing, choose Enter address and type the address the board shows.',
+      'Open the Controller menu, choose Controller Properties, and go to Board. A new project has no board yet. Press Add board and paste a board definition (your AI writes one with the board definition skill: Need the skill?), or Browse shared boards. The definition says what the board has: its pins, network, status LED, screen, I2C expanders and build settings.',
+      'Connect the board by USB and pick its port in the list beside Download.',
+      'Press Download. It does whatever the board is missing, asking first each time: it installs espLadder on a blank board (a few minutes the first time), asks for your WiFi name and password and sends them over the cable when the board definition lists WiFi, builds in any library code the program needs, and then sends the program.',
+      'After the WiFi step the board restarts and joins your network. Its address shows on its screen if it has one, and it appears under WiFi devices in the list beside Download. Pick it there to download over WiFi from now on, or keep using USB.',
     ],
-    tip: 'Boards only use 2.4 GHz WiFi. Use the address, not the .local name, if the name does not resolve on your network.' },
+    tip: 'Boards only use 2.4 GHz WiFi. If anything stops a Download, the Console opens with the reason and a link that fixes it.' },
   { id: 'gs-loop', title: '3. The everyday loop',
     steps: [
       'Edit the program.',
       'Press Download (down arrow). The editor compiles the program, shows any errors, and sends it. This is quick and needs no build.',
-      'Open the Controller menu and press Run to start the program on the board, or Stop to stop it and drop the outputs. The board remembers whether it was running and starts the same way after a power cycle.',
+      'The button beside Download shows what the board is doing and changes it: a red square while the program runs (click it to stop the program and drop the outputs, it asks first), a green triangle while it is stopped (click to run). Grey means no board answered yet. The board remembers whether it was running and starts the same way after a power cycle.',
       'To watch it live, set the mode to Online. Contacts and coils light up from the real board. Changes in Online mode are only sent when you press Download.',
     ] },
   { id: 'gs-tags', title: 'Tags: the part that is different from a PLC',
     paras: [
       'Everything a program touches is a tag, listed under Controller Tags. Each tag has a data type and, for yes/no tags, a kind.',
       'BOOL is a bit. Its kind says where it lives: input reads a pin, output drives a pin, memory is internal. Pin, pull and invert only matter for input and output. Invert flips the logic, useful for a button that connects the pin to ground when pressed. INT and REAL hold numbers. A TIMER has PRE, ACC, EN, TT and DN. A COUNTER has PRE, ACC, CU, CD, DN, OV and UN. You use them as Name.ACC or Name.DN.',
-      'You can type a new tag name straight onto a rung and the editor will offer to create it. In Online mode, you can rename, reorder and delete tags freely and the next Download keeps the running values: timers keep counting, outputs stay as they are. Only tags you added get their start values. If the table fills up over time, Controller > Compact the data table renumbers everything, which does restart the board.',
+      'You can type a new tag name straight onto a rung and the editor will offer to create it. In Online mode, you can rename, reorder and delete tags freely and the next Download keeps the running values: timers keep counting, outputs stay as they are. Only tags you added get their start values. If the table fills up over time, Compact and download under the data table meter on Controller Tags renumbers everything, which does restart the board.',
     ] },
   { id: 'gs-programs', title: 'Programs and when they run',
     paras: [
@@ -53,8 +52,8 @@ export const START = [
   { id: 'gs-libs', title: 'Libraries and what needs a reflash',
     paras: [
       'There are three different kinds of change, and only one of them needs a firmware build.',
-      'A program change, which is anything you do on a rung, is a Download and takes seconds. Adding a new library for the first time needs a firmware build and flash once, and the editor offers to do it for you when you press Download. After that, rung edits are plain downloads again. A firmware update is a separate thing and is done from Properties, Firmware.',
-      'Libraries are added in Library Manager. Built in ones are the screen, MQTT, pulse input, analog input and PWM or DAC output. To add your own Arduino or PlatformIO library, or a board that is not listed, ask your AI to write it with the matching espLadder skill (Properties, Board, has a Need the skill button that lists all three skills with a Copy button), then paste the result in.',
+      'A program change, which is anything you do on a rung, is a Download and takes seconds. Adding a new library for the first time needs a firmware build and flash once, and Download does it for you (over USB or WiFi) after asking. After that, rung edits are plain downloads again. A firmware update by hand is in Controller Properties, Firmware.',
+      'Libraries are added in Library Manager with Add library: one list of what espLadder\'s firmware has built in (the screen, pulse input, analog input and PWM or DAC output), the libraries saved on this computer and the shared ones. For any other Arduino or PlatformIO library, choose Add your own and paste a library definition your AI wrote with the library definition skill. A board definition can name libraries the board needs; they are added by themselves when you pick the board, marked needed by this board.',
     ] },
   { id: 'gs-save', title: 'Saving your work',
     paras: [

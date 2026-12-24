@@ -285,7 +285,7 @@ export function compileProject(project, board) {
   const libs = [];
   for (const inst of project.libs || []) {
     const man = getManifest(project, inst.id);
-    if (!man) { err(`Library ${inst.name} has no manifest "${inst.id}"`, 'libs'); continue; }
+    if (!man) { err(`Library ${inst.name} has no library definition "${inst.id}"`, 'libs'); continue; }
     if (inst.id === 'oled' && board && !board.none && !board.oled) { err(`${board.name} has no OLED, remove the OLED library or pick a board with one`, 'libs'); continue; }
     if (['pulse', 'ain', 'aout'].includes(inst.id) && board && !board.none) {
       const pin = Math.trunc(+(inst.settings?.pin ?? -1));

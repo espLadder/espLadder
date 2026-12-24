@@ -1,10 +1,16 @@
 # TODO - espLadder
-_Last updated: 2026-10-31_
+_Last updated: 2026-12-24_
 
 ## In Progress
 <!-- Claude manages this section -->
 
 ## Up Next
+- Owner: add the old built-in boards (now test/fixtures/boards.json, in the new format) to the GitHub registry by hand. espLadder has none built in any more.
+- Setup flow (docs/setup-flow-design.md, branch claude/admiring-sagan-f420ps), firmware 0.3.0: try on real hardware. Only compiled for four test board definitions on Arduino ESP32 core 3 (pioarduino 3.2.1); the core 2 branches (default platform espressif32, LAN8720 on core 2, neopixelWrite) were not compiled here because the PlatformIO registry is blocked in the cloud session. Untested on a board:
+  - blank board on USB: Download offers to install espLadder, then WiFi over USB, then the program
+  - Run/Stop button beside Download, over WiFi and over USB (new ESPLADDER-INFO / ESPLADDER-RUN serial lines)
+  - I2C expander pins (TCA9554/9555, PCF8574/8575, MCP23017), W5500 and LAN8720 Ethernet, RGB status LED, battery sense
+  - Edit board, Save for this project only / Save as a new board
 - Flash firmware 0.2.27 over USB to a real board, pick its USB port beside Download (Chrome/Edge window), press Download, then check the program runs. Tested only against a fake serial port and a clean compile for heltec_v3.
 - Flash firmware 0.2.26 to a real board and try Network > Send WiFi over USB (a CP2102 board like the Heltec V3 may reset when the port opens; the editor repeats the line while it boots). Not covered by tests beyond a fake port.
 - Flash firmware 0.2.25 to a real board and try double-click toggle Online on a memory bit and an output (not covered by tests: only the mock board and the firmware source text are).

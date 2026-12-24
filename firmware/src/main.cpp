@@ -27,7 +27,7 @@
 #include "embedded_program.h"  // empty unless the editor exported a project or built a binary
 #include "lib_glue.h"  // generated: which libraries this firmware contains (LIB_JSON)
 
-#define FW_VERSION "0.2.28"
+#define FW_VERSION "0.3.0"
 #define PROGRAM_PATH "/program.ldr"
 #define FORCE_PATH "/forces.txt"
 #define PROJECT_PATH "/project.bin"  // the editor's project file, see "stored project" below
@@ -602,14 +602,26 @@ static void setProgName(const String& n) {
   prefs.putString("pname", progName);
   prefs.end();
 }
-static void handleInfo() {
+// Saved WiFi login (the "net" ssid) and whether it is joined: the editor asks before Download whether WiFi still needs sending.
+static String wifiInfo() {
+#if BOARD_NET_WIFI
+  prefs.begin("net", true);
+  bool set = prefs.getString("ssid", "").length() > 0;
+  prefs.end();
+  return String(",\"wifiset\":") + (set ? "true" : "false") + ",\"joined\":" + (WiFi.status() == WL_CONNECTED ? "true" : "false");
+#else
+  return String(",\"wifiset\":false,\"joined\":false");
+#endif
+}
+static String infoJson() {
   String s = String("{\"app\":\"espLadder\",\"bin\":true,\"name\":\"") + devName + "\",\"prog\":\"" + progName + "\",\"fw\":\"" FW_VERSION "\",\"board\":\"" BOARD_ID "\",\"chip\":\"" BOARD_CHIP "\",\"ip\":\"" + ipString() +
              "\",\"ap\":" + (apMode ? "true" : "false") + ",\"apmode\":" + String(apCfgMode) + ",\"apssid\":\"" + apName + "\",\"apip\":\"" + (((int)WiFi.getMode() & (int)WIFI_MODE_AP) ? WiFi.softAPIP().toString() : String("")) + "\",\"host\":\"" + hostName + "\",\"run\":" + (running ? "true" : "false") +
              ",\"mqtt\":{\"on\":" + String(mqtt_enabled() ? "true" : "false") + ",\"connected\":" + String(mqtt_connected() ? "true" : "false") + "},\"otaPass\":" + String(otaPassSet() ? "true" : "false") + ",\"libs\":" LIB_JSON ",\"hasProgram\":" + (progValid ? "true" : "false") + ",\"scanMs\":" + String(progValid ? prog.scanMs : 0) +
              ",\"forces\":" + String(nForces) + ",\"forcesOn\":" + (forcesOn ? "true" : "false") + ",\"proj\":" + String(projectSize()) + ",\"ed\":" + String(editorSize()) + ",\"fsFree\":" + String(fsFree()) +
-             ",\"crc\":" + String(progCrc) + ",\"mac\":\"" + macString() + "\",\"net\":\"" + (BOARD_NET_WIFI ? (BOARD_NET_ETH ? "wifi,ethernet" : "wifi") : (BOARD_NET_ETH ? "ethernet" : "")) + "\",\"freeHeap\":" + String(ESP.getFreeHeap()) + ",\"maxAlloc\":" + String(ESP.getMaxAllocHeap()) + ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"uptime\":" + String(millis() / 1000) + ",\"reset\":\"" + resetReasonName() + "\"}";
-  sendJson(200, s);
+             ",\"crc\":" + String(progCrc) + ",\"mac\":\"" + macString() + "\",\"net\":\"" + (BOARD_NET_WIFI ? (BOARD_NET_ETH ? "wifi,ethernet" : "wifi") : (BOARD_NET_ETH ? "ethernet" : "")) + "\",\"freeHeap\":" + String(ESP.getFreeHeap()) + ",\"maxAlloc\":" + String(ESP.getMaxAllocHeap()) + ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"uptime\":" + String(millis() / 1000) + ",\"reset\":\"" + resetReasonName() + "\"" + wifiInfo() + "}";
+  return s;
 }
+static void handleInfo() { sendJson(200, infoJson()); }
 static void handleState() {
   // the data table as hex: 8 characters per slot (little endian int32), nSlots slots
   int n = progValid ? prog.nSlots : 0;
@@ -1059,7 +1071,13 @@ static void serialProjLine(String rest) {
   hx[2 * got] = 0;
   Serial.print("ESPLADDER-PROJ DATA "); Serial.print((unsigned)off); Serial.print(' '); Serial.println(hx);
 }
+// USB without a network: the same facts as GET /api/info, and run or stop.
+//   ESPLADDER-INFO        -> ESPLADDER-INFO {json}
+//   ESPLADDER-RUN 0|1     -> ESPLADDER-RUN OK 0|1
 static void serialLine(String l) {
+  l.trim();
+  if (l == "ESPLADDER-INFO") { Serial.print("ESPLADDER-INFO "); Serial.println(infoJson()); return; }
+  if (l == "ESPLADDER-RUN 0" || l == "ESPLADDER-RUN 1") { setRun(l.endsWith("1")); Serial.print("ESPLADDER-RUN OK "); Serial.println(running ? 1 : 0); return; }
   if (l.startsWith("ESPLADDER-PROG ")) serialProgLine(l.substring(15));
   else if (l.startsWith("ESPLADDER-PROJ ")) serialProjLine(l.substring(15));
   else serialWifiLine(l);
