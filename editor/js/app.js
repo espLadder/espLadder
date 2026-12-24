@@ -16,7 +16,7 @@ import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPort
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { SKILLS } from './skilltext.js';
-import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet } from './libs.js';
+import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet, libPins } from './libs.js';
 import { generateGlue } from './libgen.js';
 import { libFilesSummary } from './libfiles.js';
 import { updateInfo, updateCheck, updateApply, setAutoCheck, setUpdateSource, updateMenuLabel, MANUAL as UPD_MANUAL } from './update.js';
@@ -1657,14 +1657,33 @@ function setTagPin(tg, v) {
   if (tg.kind === 'input' || tg.kind === 'pulseIn') tg.pull = p.pull || (p.exp ? 'none' : tg.pull);
 }
 // Pins a tag of this kind can use. Analog and pulse kinds need a GPIO of the board itself, never an expander pin.
+// Who uses each pin: tags with a pin and library pin settings ("Name" or "Lib.setting"). skip leaves one user out (the one being edited).
+function pinUsers(skip) {
+  const m = new Map();
+  for (const t of project.tags) if (t !== skip && t.kind !== 'memory' && t.kind !== 'device' && t.pin !== null && t.pin !== '' && t.pin !== undefined) m.set(+t.pin, t.name);
+  for (const l of project.libs || []) for (const { setting, pin } of libPins(l, getManifest(project, l.id))) {
+    const who = `${l.name}.${setting.name}`;
+    if (pin !== null && who !== skip) m.set(pin, who);
+  }
+  return m;
+}
+const pinOpt = (p, cur, u) => {
+  const lbl = pinLabel(board(), p.pin), gp = p.name && !p.exp ? ` (GPIO ${p.pin})` : '';
+  return `<option value="${p.pin}" ${cur !== null && cur !== '' && cur !== undefined && +cur === p.pin ? 'selected' : ''}>${esc(lbl)}${gp}${p.warn ? ' (' + esc(p.warn) + ')' : ''}${u ? ' [used by ' + esc(u) + ']' : ''}</option>`;
+};
 function pinOptions(cur, kind, self) {
   const pins = board().pins.filter((p) => (isInKind(kind) ? p.caps !== 'o' : p.caps !== 'i') && !(isPinKind(kind) && p.exp));
-  const usedBy = (n) => project.tags.find((t) => t !== self && t.kind !== 'memory' && t.pin !== null && t.pin !== '' && +t.pin === n);
-  return `<option value="">no pin (virtual)</option>` + pins.map((p) => {
-    const u = usedBy(p.pin);
-    const lbl = pinLabel(board(), p.pin), gp = p.name && !p.exp ? ` (GPIO ${p.pin})` : '';
-    return `<option value="${p.pin}" ${cur !== null && cur !== '' && cur !== undefined && +cur === p.pin ? 'selected' : ''}>${esc(lbl)}${gp}${p.warn ? ' (' + esc(p.warn) + ')' : ''}${u ? ' [used by ' + esc(u.name) + ']' : ''}</option>`;
-  }).join('');
+  const users = pinUsers(self);
+  return `<option value="">no pin (virtual)</option>` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
+}
+// The pin picker of a library pin setting: GPIO pins of the board only. A pin the setting holds that is not in the board's list
+// (a board's own library on a reserved pin, or a default from the library) stays listed so the picker shows the truth.
+function libPinOptions(cur, who) {
+  const pins = board().pins.filter((p) => !p.exp);
+  const users = pinUsers(who);
+  const has = cur !== null && cur !== undefined && cur !== '' && +cur >= 0;
+  const extra = has && !pins.some((p) => p.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
+  return `<option value="" ${has ? '' : 'selected'}>not set</option>${extra}` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
 }
 
 // Guess what a brand new tag is from its name and from the instruction it was typed into.
@@ -3134,6 +3153,11 @@ async function download() {
 async function downloadNow() {
   if (board().none) return fail('Download needs a board: none is picked yet.', { label: 'Pick or add a board', run: () => openSection('Board') });
   if (!compileResult.ok) { consoleErrors(compileResult.errors, 'Download stopped: the program has errors'); tab = 'program'; return renderAll(); }
+  { const e = (compileResult.stats && compileResult.stats.emptyLibPins) || [];
+    if (e.length) {
+      const ix = (project.libs || []).findIndex((l) => l.name === e[0].lib);
+      return fail(`Download stopped: ${e.map((x) => `${x.lib} has no pin set for "${x.label}"`).join(', ')}. Pick the pin on the library page.`, { label: `Open ${e[0].lib}`, run: () => libOpenPage(ix) });
+    } }
   // A USB port picked beside Download sends the program through the cable (through the helper's serial bridge, or Web Serial). Online mode stays on WiFi, it
   // polls the board over the network. The browser's own port picker (no helper) only opens from a click, so it comes before anything else is awaited.
   const route = downloadRoute();
@@ -3606,6 +3630,7 @@ function renderLibs() {
       <div class="row"><button class="primary" data-lact="addlib">+ Add library...</button></div>
       <div id="manbox" class="hidden"><p class="muted small">Paste a library definition your AI wrote. It describes the library's settings and the instructions it adds to the insert bar.</p>
         <textarea id="manText" spellcheck="false" style="width:100%;height:160px;font:12px ui-monospace,Consolas,monospace"></textarea>
+        <div id="manErr" class="manerr hidden"></div>
         <div class="row"><button class="primary" data-lact="manok">Add from this library definition</button><button data-lact="manskill" title="Get the instructions your AI needs to write a library definition">Need the skill?</button><button data-lact="manclose">Close</button></div></div></div>`;
 }
 
@@ -3616,14 +3641,65 @@ async function libEnvOk() {
 }
 const pioEnv = () => board().pioEnv;
 
-// Adds a library from a manifest object (a paste, or one from the shared registry): checked, then added to the project.
-function addManifest(m, settings, opt = {}) {
+// Adds a library from a manifest object (a paste, or one from the shared registry): checked, then the add form (name and
+// settings, pins first) unless a board asked for it, then added to the project. Resolves null when the form was cancelled.
+async function addManifest(m, settings, opt = {}) {
   const bad = checkManifest(m);
-  if (bad.length) throw new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : ''));
+  if (bad.length) { const e = new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : '')); e.errors = bad; throw e; }
   m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || [];
+  if (!opt.needBy && m.settings.length) {
+    const f = await libAddForm(m, newLibInstance(project, m).name);
+    if (!f) return null;
+    settings = { ...(settings || {}), ...f.settings }; opt = { ...opt, name: f.name };
+  }
   addInstance(m, settings, opt);
   keepOnThisComputer(m);
   return m;
+}
+// The add form: the instance name and each setting with its default. A pin uses the same picker as a tag pin (GPIO of the
+// board only, with what uses each pin); a pin may be left empty, and Download then stops until it is set.
+function libAddForm(man, name) {
+  return new Promise((resolve) => {
+    const m = $('#askModal');
+    const sets = man.settings || [];
+    const field = (st, i) => {
+      const lab = `<label for="lfS${i}">${esc(st.label || st.name)}</label>`;
+      if (st.type === 'pin') return `${lab}<select id="lfS${i}" data-lf="${esc(st.name)}">${libPinOptions(st.default ?? null, '')}</select>`;
+      if (st.type === 'bool') return `${lab}<div class="inl"><input type="checkbox" id="lfS${i}" data-lf="${esc(st.name)}" ${+st.default ? 'checked' : ''}></div>`;
+      return `${lab}<input type="number" id="lfS${i}" data-lf="${esc(st.name)}" value="${esc(st.default ?? 0)}">`;
+    };
+    const pins = sets.filter((st) => st.type === 'pin').length;
+    m.setAttribute('aria-label', `Add ${manName(man)}`);
+    m.innerHTML = `<div class="dlbox" style="max-width:560px;width:92vw"><h3>Add ${esc(manName(man))}</h3>
+      <p class="muted small">${pins ? `Pick the pin${pins === 1 ? '' : 's'} it is wired to. ` : ''}These can be changed later on the library page.</p>
+      <div class="fg tpform"><label for="lfName">Name</label><input id="lfName" value="${esc(name)}" spellcheck="false" autocomplete="off">
+        ${[...sets.map((st, i) => ({ st, i })).filter((x) => x.st.type === 'pin'), ...sets.map((st, i) => ({ st, i })).filter((x) => x.st.type !== 'pin')].map((x) => field(x.st, x.i)).join('')}</div>
+      <p id="lfErr" class="small" style="color:var(--bad)"></p>
+      <div class="row"><button class="primary" id="lfOk">Add</button><button id="lfNo">Cancel</button></div></div>`;
+    m.classList.remove('hidden');
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; window.removeEventListener('keydown', key, true); m.classList.add('hidden'); m.innerHTML = ''; m.onmousedown = null; resolve(v); };
+    const ok = () => {
+      const nm = $('#lfName').value.trim();
+      if (!/^[A-Za-z_]\w*$/.test(nm) || (project.libs || []).some((l) => l.name === nm)) { $('#lfErr').textContent = 'Use a unique name with letters, digits and underscores.'; return; }
+      const out = {};
+      for (const st of sets) {
+        const el = m.querySelector(`[data-lf="${CSS.escape(st.name)}"]`); if (!el) continue;
+        if (st.type === 'pin') out[st.name] = el.value === '' ? null : +el.value;
+        else if (st.type === 'bool') out[st.name] = el.checked ? 1 : 0;
+        else out[st.name] = Number.isFinite(+el.value) ? +el.value : 0;
+      }
+      finish({ name: nm, settings: out });
+    };
+    const key = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); finish(null); }
+      else if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); e.stopImmediatePropagation(); ok(); }
+    };
+    window.addEventListener('keydown', key, true);
+    m.onmousedown = (e) => { if (e.target === m) finish(null); };
+    $('#lfOk').onclick = ok; $('#lfNo').onclick = () => finish(null);
+    (m.querySelector('select[data-lf]') || $('#lfName')).focus();
+  });
 }
 // Every library added to a project is also saved on this computer (helper/libstore.mjs), so it can be added to another project
 // later without pasting it again. Best effort: without the helper there is no place to keep it, and a failure only gets a note.
@@ -3642,8 +3718,8 @@ async function addSavedLibrary(id) {
       const why = (r.review || []).slice(0, 5).map((x) => '- ' + x).join('\n');
       if (!(await askDialog({ title: `${r.data.name} includes custom code`, text: `This library carries C++ that will be built into your firmware and run on your board. It is the copy saved on this computer when it was added before.${why ? `\n\nFlagged for a closer look:\n${why}` : ''}`, ok: 'Add anyway', wide: true }))) return null;
     }
-    const added = addManifest(r.data);
-    await installLibFiles(added);
+    const added = await addManifest(r.data);
+    if (added) await installLibFiles(added);
     return added;
   } catch (err) { toast(`Library: ${err.message}`); return null; }
 }
@@ -3679,7 +3755,7 @@ async function offerRequires(b) {
       }
       try {
         const settings = requiredSettings(r.man, r.req);
-        const m = addManifest(r.man, settings, { needBy: b.id, quiet: true }); await installLibFiles(m);
+        const m = await addManifest(r.man, settings, { needBy: b.id, quiet: true }); await installLibFiles(m);
         added.push(r.name);
       } catch (err) { cons('warn', `Library ${r.req.id} (needed by ${b.name}) was not added: ${err.message}`); }
     }
@@ -3706,7 +3782,8 @@ function installSharedBoard(board) {
 }
 async function installSharedLibrary(man, entry) {
   let added;
-  try { added = addManifest(entry && entry.version ? { ...man, version: entry.version } : man); } catch (err) { toast('Library: ' + err.message); return false; }
+  try { added = await addManifest(entry && entry.version ? { ...man, version: entry.version } : man); } catch (err) { toast('Library: ' + err.message); return false; }
+  if (!added) return false;
   await installLibFiles(added);
   return true;
 }
@@ -3729,6 +3806,7 @@ function addInstance(man, settings, opt = {}) {
   project.manifests = project.manifests || {};
   project.manifests[man.id] = man;
   const i = newLibInstance(project, man);
+  if (opt.name) i.name = opt.name;
   if (settings) Object.assign(i.settings, settings);
   if (opt.needBy) i.needBy = opt.needBy;
   project.libs.push(i);
@@ -4009,8 +4087,8 @@ function openAddLibrary() {
       if ($('#alSearch')) draw($('#alSearch').value);
       return;
     }
-    addInstance(r.man);
-    draw($('#alSearch').value);
+    await addManifest(r.man);
+    if ($('#alSearch')) draw($('#alSearch').value);
   };
   $('#alSearch').focus();
 }
@@ -4036,6 +4114,18 @@ async function libRemove(i) {
   snap(); project.libs.splice(i, 1); changed();
 }
 
+// A pasted library definition that fails the check: every problem listed under the box, with Copy errors to paste them back
+// into the AI that wrote it.
+let manErrText = '';
+function manShowErrors(list) {
+  const box = $('#manErr'); if (!box) return;
+  if (!list || !list.length) { box.classList.add('hidden'); box.innerHTML = ''; manErrText = ''; return; }
+  manErrText = `espLadder refused this library definition:\n${list.map((x) => '- ' + x).join('\n')}`;
+  box.innerHTML = `<p class="small"><b>This library definition did not pass the check (${list.length} problem${list.length === 1 ? '' : 's'}).</b> Copy the errors and give them to the AI that wrote it.</p>
+    <ul class="small">${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+    <div class="row"><button data-lact="mancopy">Copy errors</button></div>`;
+  box.classList.remove('hidden');
+}
 async function onLibsClick(e) {
   const t = e.target.closest('[data-lact]');
   if (!t) return;
@@ -4060,10 +4150,16 @@ async function onLibsClick(e) {
   else if (a === 'manclose') $('#manbox').classList.add('hidden');
   else if (a === 'manskill') openSkillPopup('espladder-library-manifest');
   else if (a === 'libopen') { try { await libReveal(); } catch (err) { fail('Could not open the folder: ' + err.message); } }
+  else if (a === 'mancopy') {
+    try { await navigator.clipboard.writeText(manErrText); t.textContent = 'Copied'; } catch { t.textContent = 'Could not copy'; }
+    setTimeout(() => { if (t.isConnected) t.textContent = 'Copy errors'; }, 1500);
+  }
   else if (a === 'manok') {
-    let added = null;
-    try { added = addManifest(JSON.parse($('#manText').value)); } catch (err) { toast('Library definition: ' + err.message); }
-    if (added) await installLibFiles(added);
+    let added = null, m = null;
+    manShowErrors(null);
+    try { m = JSON.parse($('#manText').value); } catch (err) { return manShowErrors([`It is not valid JSON: ${err.message}`]); }
+    try { added = await addManifest(m); } catch (err) { return manShowErrors(err.errors || [err.message]); }
+    if (added) { $('#manbox')?.classList.add('hidden'); await installLibFiles(added); }
   }
 }
 
@@ -4998,7 +5094,7 @@ async function init() {
 
   trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist() });
   trendUI.init();
-  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = Number.isFinite(v) ? v : 0; changed(); } });
+  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who) => libPinOptions(cur, who) });
   $('#propNav').addEventListener('click', (e) => { const b = e.target.closest('button[data-sec]'); if (b) { propSec = b.dataset.sec; propLayout(); } });
   $('#projName').addEventListener('click', renameProject);
   initMenuBar();

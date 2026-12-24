@@ -4,7 +4,7 @@
 import { manName } from './libs.js';
 import { folderList } from './libfiles.js';
 
-export function createLibView({ $, esc, getProject, getManifest, onSetting, onRename, getLibDir }) {
+export function createLibView({ $, esc, getProject, getManifest, onSetting, onRename, getLibDir, pinOptions }) {
   let ix = -1;
   const instance = () => (getProject().libs || [])[ix] || null;
 
@@ -31,7 +31,17 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
   }
 
   function page(inst, man) {
-    const settings = (man.settings || []).map((s) => `<tr><td><label for="lvs_${esc(s.name)}">${esc(s.label || s.name)}</label></td><td><input id="lvs_${esc(s.name)}" data-lvset="${esc(s.name)}" type="number" value="${esc(inst.settings?.[s.name] ?? s.default ?? 0)}"></td></tr>`).join('');
+    // Pins first, with the tag pin picker; an empty pin says so (Download stops until it is set).
+    const ordered = [...(man.settings || []).filter((s) => s.type === 'pin'), ...(man.settings || []).filter((s) => s.type !== 'pin')];
+    const settings = ordered.map((s) => {
+      const v = inst.settings?.[s.name];
+      const id = `lvs_${esc(s.name)}`;
+      const ctl = s.type === 'pin' && pinOptions
+        ? `<select id="${id}" data-lvset="${esc(s.name)}" data-lvtype="pin">${pinOptions(v ?? null, `${inst.name}.${s.name}`)}</select>${v === null || v === undefined || v === '' ? ' <span class="small" style="color:var(--bad)">not set: Download stops until it is</span>' : ''}`
+        : s.type === 'bool' ? `<input id="${id}" data-lvset="${esc(s.name)}" data-lvtype="bool" type="checkbox" ${+(v ?? s.default ?? 0) ? 'checked' : ''}>`
+          : `<input id="${id}" data-lvset="${esc(s.name)}" type="number" value="${esc(v ?? s.default ?? 0)}">`;
+      return `<tr><td><label for="${id}">${esc(s.label || s.name)}</label></td><td>${ctl}</td></tr>`;
+    }).join('');
     return `<div class="lvpage">
       <h3><input class="lvname" data-lvname value="${esc(inst.name)}" title="Click to rename this library. Instructions that use it follow." spellcheck="false" autocomplete="off"></h3>
       <div class="muted small">${esc(manName(man) || man.id)}${man.type ? ' &middot; class <code>' + esc(man.type) + '</code>' : ''}</div>
@@ -55,7 +65,9 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
   const host = $('#tab-libview');
   if (host) host.addEventListener('change', (e) => {
     if (e.target.dataset.lvname !== undefined && onRename) { if (!onRename(ix, e.target.value)) e.target.value = instance()?.name || ''; return; }
-    if (e.target.dataset.lvset !== undefined && onSetting) onSetting(ix, e.target.dataset.lvset, +e.target.value);
+    if (e.target.dataset.lvset === undefined || !onSetting) return;
+    const ty = e.target.dataset.lvtype;
+    onSetting(ix, e.target.dataset.lvset, ty === 'pin' ? (e.target.value === '' ? null : +e.target.value) : ty === 'bool' ? (e.target.checked ? 1 : 0) : +e.target.value);
   });
   return { render };
 }

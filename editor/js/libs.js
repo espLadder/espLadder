@@ -5,7 +5,9 @@
 // Manifest:
 // { id, name, include:[headers], deps:[platformio lib names], preamble:"C++ at file level", type:"C++ class" (optional),
 //   files:{"MyLib/library.json":"...","MyLib/src/MyLib.h":"..."},  // optional, written into firmware/lib by the helper (libfiles.js)
-//   settings:[{name,type:'int'|'bool',label,default}],       // become constructor or init values, set per instance, no rebuild
+//   settings:[{name,type:'int'|'bool'|'pin',label,default}],  // become constructor or init values, set per instance, no rebuild.
+//                 A 'pin' is a GPIO of the board, picked with the tag pin picker and checked like a tag pin; it has no default
+//                 unless the chip has a normal one (I2C SDA/SCL). An empty pin reaches the code as -1 and stops Download.
 //   new:"new Dht(pin, type)",  (optional, creates the object, settings are in scope by name, then it is {obj})
 //   init:"{obj}.begin();" (optional, runs once when a program is loaded),
 //   post:"u8g2.sendBuffer();" (optional, runs after a scan in which any function of the instance ran),
@@ -37,13 +39,39 @@ export function resolveLib(project, el) {
   return { inst, index: instIndex(project, el.lib), man, fn: man.functions[fnIndex], fnIndex };
 }
 
-// Hash of what the VM and firmware must agree on: id, settings and the function signatures (not the C++ code).
+export const SETTING_TYPES = ['int', 'bool', 'pin'];
+const isEmpty = (v) => v === null || v === undefined || v === '';
+// The pin settings of a library instance: [{ setting, pin }] with pin null when it is not set yet.
+export function libPins(inst, man) {
+  return (man?.settings || []).filter((st) => st.type === 'pin').map((st) => {
+    const v = inst.settings?.[st.name];
+    return { setting: st, pin: isEmpty(v) || !Number.isFinite(+v) || +v < 0 ? null : +v };
+  });
+}
+// The number a setting sends to the board: an empty pin is -1, other empty settings their default (or 0).
+export function settingValue(inst, st) {
+  const v = inst.settings?.[st.name];
+  if (st.type === 'pin') return isEmpty(v) || !Number.isFinite(+v) ? -1 : Math.trunc(+v);
+  return Math.trunc(+(isEmpty(v) ? st.default ?? 0 : v)) || 0;
+}
+
 export function checkManifest(m) {
   const bad = [];
   if (!m || typeof m !== 'object') return ['Not a library definition'];
   if (!m.id || !/^[a-z][a-z0-9_]*$/i.test(m.id)) bad.push('id must be letters, digits, underscore');
   if (!m.name) bad.push('name is missing');
   bad.push(...checkLibFiles(m.files));
+  if (m.settings !== undefined && !Array.isArray(m.settings)) bad.push('settings must be a list');
+  const sn = new Set();
+  for (const st of Array.isArray(m.settings) ? m.settings : []) {
+    const w = `setting ${(st && st.name) || '?'}`;
+    if (!st || !st.name || !/^[A-Za-z_]\w*$/.test(st.name)) { bad.push(`${w}: name is not a C++ name`); continue; }
+    if (sn.has(st.name)) bad.push(`${w}: duplicate name`); sn.add(st.name);
+    if (!SETTING_TYPES.includes(st.type)) bad.push(`${w}: type must be int, bool or pin`);
+    if (st.type === 'pin' && st.default !== undefined && st.default !== null && !(Number.isInteger(st.default) && st.default >= 0 && st.default < 64)) bad.push(`${w}: a pin default must be a GPIO number (0 to 63), or left out`);
+    if (st.type !== 'pin' && st.default !== undefined && !Number.isFinite(+st.default)) bad.push(`${w}: default must be a number`);
+  }
+  if (sn.size > 8) bad.push('at most 8 settings');
   if (!Array.isArray(m.functions) || !m.functions.length) { bad.push('functions is empty'); return bad; }
   const ids = new Set(), names = new Set();
   for (const f of m.functions) {
@@ -85,8 +113,10 @@ export function requiresSnippet(man) {
 }
 export const manName = (man) => String((man && man.name) || '');
 
+// Hash of what the VM and firmware must agree on: id, settings and the function signatures (not the C++ code).
 export function manifestHash(man) {
-  const sig = JSON.stringify([man.id, (man.settings || []).map((s) => s.type), man.functions.map((f) => (f.off ? [f.id, (f.args || []).map((a) => a.type), f.ret || null, 'off'] : [f.id, (f.args || []).map((a) => a.type), f.ret || null]))]);
+  // A pin reaches the C++ as an int, so it hashes as one: marking a setting as a pin does not need a firmware build.
+  const sig = JSON.stringify([man.id, (man.settings || []).map((s) => (s.type === 'pin' ? 'int' : s.type)), man.functions.map((f) => (f.off ? [f.id, (f.args || []).map((a) => a.type), f.ret || null, 'off'] : [f.id, (f.args || []).map((a) => a.type), f.ret || null]))]);
   return crc32(new TextEncoder().encode(sig));
 }
 
@@ -102,6 +132,6 @@ export function newLibInstance(project, man) {
   let n = 1, name = man.id;
   while (getInstance(project, name)) name = `${man.id}${++n}`;
   const settings = {};
-  for (const s of man.settings || []) settings[s.name] = s.default ?? 0;
+  for (const s of man.settings || []) settings[s.name] = s.type === 'pin' ? (s.default ?? null) : (s.default ?? 0);
   return { name, id: man.id, settings };
 }

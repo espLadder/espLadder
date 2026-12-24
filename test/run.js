@@ -654,6 +654,49 @@ if (gpp.status === 0) {
   }
 }
 
+// ---- library pins (type "pin") ----
+{
+  const { checkManifest, libPins, settingValue, manifestHash, newLibInstance } = await import('../editor/js/libs.js');
+  const dk = boards.find((x) => x.id === 'esp32_devkit_v1');
+  const man = { id: 'sens', name: 'Sensor', include: [], deps: [], new: 'new Sens(pin, sda)',
+    settings: [{ name: 'pin', type: 'pin', label: 'Data pin' }, { name: 'sda', type: 'pin', label: 'SDA', default: 21 }, { name: 'rate', type: 'int', default: 9 }],
+    functions: [{ id: 'read', name: 'SENS_READ', label: 'Reads it.', args: [], ret: 'int', expr: '{obj}.read()' }] };
+  ok(checkManifest(man).length === 0, 'a library definition with pin settings passes the check');
+  ok(checkManifest({ ...man, settings: [{ name: 'pin', type: 'gpio' }] }).some((e) => /type must be int, bool or pin/.test(e)), 'an unknown setting type is refused');
+  ok(checkManifest({ ...man, settings: [{ name: 'pin', type: 'pin', default: 99 }] }).some((e) => /pin default must be a GPIO/.test(e)), 'a pin default that is not a GPIO is refused');
+  ok(checkManifest({ ...man, settings: [{ name: 'a b', type: 'int' }] }).some((e) => /not a C\+\+ name/.test(e)), 'a setting name that is not a C++ name is refused');
+  ok(manifestHash(man) === manifestHash({ ...man, settings: man.settings.map((x) => ({ ...x, type: x.type === 'pin' ? 'int' : x.type })) }), 'marking a setting as a pin does not change the firmware hash');
+  const q0 = emptyProject(dk); q0.manifests = { sens: man };
+  const inst0 = newLibInstance(q0, man);
+  ok(inst0.settings.pin === null && inst0.settings.sda === 21 && inst0.settings.rate === 9, 'a new instance: a pin without a default is empty, one with a default keeps it');
+  ok(settingValue(inst0, man.settings[0]) === -1 && settingValue(inst0, man.settings[1]) === 21, 'an empty pin reaches the board as -1');
+  ok(libPins(inst0, man).map((x) => x.pin).join(',') === ',21', 'libPins lists each pin setting, empty as null');
+  const mk = (pin, tagPin, needBy) => {
+    const q = emptyProject(dk); q.manifests = { sens: man };
+    q.libs = [{ name: 'S1', id: 'sens', settings: { pin, sda: 21, rate: 9 }, ...(needBy ? { needBy } : {}) }];
+    q.tags = [{ name: 'Btn', type: 'BOOL', kind: 'input', pin: tagPin, pull: 'none', invert: false }, { name: 'V', type: 'INT', kind: 'memory' }];
+    q.programs[0].rungs = [{ comment: '', elements: [{ t: 'XIC', tag: 'Btn' }, { t: 'LIB', lib: 'S1', fn: 'read', args: [], ret: 'V' }] }];
+    return compileProject(q, dk);
+  };
+  const empty = mk(null, 4);
+  ok(empty.ok && empty.stats.emptyLibPins.length === 1 && empty.stats.emptyLibPins[0].lib === 'S1', 'an empty library pin still compiles (editing and Simulate work) and is listed for Download');
+  ok(empty.warnings.some((w) => /S1: the pin "Data pin" is not set. Download stops/.test(w.msg)), 'an empty library pin gives a Console warning');
+  const clash = mk(4, 4);
+  ok(!clash.ok && clash.errors.some((e) => /used by both "Btn" and "S1.pin"/.test(e.msg)), 'a library pin also used by a tag is an error');
+  const good = mk(5, 4);
+  ok(good.ok && good.stats.emptyLibPins.length === 0, 'a library with its pins set compiles');
+  const pk = parsePackage(good.bytes);
+  ok(pk.libs && pk.libs[0].args.join(',') === '5,21,9', 'the package carries the pin numbers as the library settings');
+  const rsv = mk(6, 4);
+  ok(!rsv.ok && rsv.errors.some((e) => /S1\.pin\) is reserved|S1\.pin\) is not in the pin list/.test(e.msg)), 'a library pin on a reserved pin is an error');
+  ok(mk(6, 4, 'esp32_devkit_v1').errors.every((e) => !/S1\.pin/.test(e.msg)), 'a library the board itself needs may use a pin the board reserves');
+  ok(!mk(64, 4).ok && mk(64, 4).errors.some((e) => /expander pin; a library pin needs a GPIO/.test(e.msg)), 'a library pin cannot be an expander pin');
+  const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+  ok(/Download stopped: \$\{e\.map/.test(appSrc) && /label: `Open \$\{e\[0\]\.lib\}`/.test(appSrc), 'Download stops on an empty library pin with a fix that opens the library page');
+  ok(/Copy errors/.test(appSrc) && /e\.errors = bad/.test(appSrc), 'a pasted library definition that fails the check lists its errors with Copy errors');
+  ok(/if \(!opt\.needBy && m\.settings\.length\)/.test(appSrc), 'a library a board needs is added without the form');
+}
+
 // ---- analog and pulse tag kinds ----
 {
   const dk = boards.find((x) => x.id === 'esp32_devkit_v1');

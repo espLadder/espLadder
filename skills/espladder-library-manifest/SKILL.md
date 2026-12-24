@@ -23,7 +23,7 @@ No em dashes in prose. Keep notes brief.
   "preamble": "",                             // optional C++ at file level (helpers, defines)
   "files": {},                                // optional, a library you wrote yourself, see "When there is no existing library"
   "type": "DHT",                              // C++ class, required when "new" is used
-  "settings": [ {"name":"pin","type":"int","label":"Data pin (GPIO)","default":4} ],  // per instance, int or bool, set in the app, no rebuild
+  "settings": [ {"name":"pin","type":"pin","label":"Data pin"} ],  // per instance, int, bool or pin, set in the app, no rebuild
   "new": "new DHT(pin, model)",               // settings are in scope by name
   "init": "{obj}.begin();",                   // optional, runs once when a program loads
   "post": "",                                 // optional, runs after a scan in which any function of the instance ran
@@ -37,7 +37,7 @@ Optional `off` (statements, same `{obj}` rules, no arguments in scope): what to 
 
 ## C++ rules inside code and expr
 - `{obj}` expands to a REFERENCE to the object: write `{obj}.method()`, never `{obj}->method()`. It only exists when `new` is set. For libraries with static or global-only APIs (no object), omit `new` and `type`, and call the global functions directly, put any globals in `preamble`.
-- Settings are plain `int` variables in scope inside `new`. Arguments are in scope by name: float -> `float`, int -> `int32`, bool -> `bool`, string -> `const char*`.
+- Settings are plain `int` variables in scope inside `new`. A `pin` setting is an `int` too: the GPIO number, or -1 when it is not set (Download stops in that case, so the code normally never sees -1). Arguments are in scope by name: float -> `float`, int -> `int32`, bool -> `bool`, string -> `const char*`.
 - A function runs every scan while its rung is true, so do not block (no delay(), no long waits). If the library call is slow, tell the user, or cache the last good value in `preamble` or in a member and only refresh on a timer.
 - Returns are numbers only (int, float, bool). Convert pointers, strings, enums and structs into numbers. If a read can fail, return a clear sentinel and say which one in the label (for example NaN becomes -1000, say so).
 - No objects or pointers cross into ladder. Everything the user sees is a tag, a number or a choice.
@@ -48,7 +48,8 @@ Optional `off` (statements, same `{obj}` rules, no arguments in scope): what to 
 - Arguments: give every argument a `label` in plain words, a `unit` when it has one, a sensible `default`, and `choices` for anything that is really a pick list (units, modes, on/off, enum values). Hide arguments the user should never touch by fixing them in the code.
 - Heavy libraries cost flash. The board's app slot is limited (espLadder itself is about 900 KB, a 4 MB board on the default partition scheme has about 400 KB left). Say roughly what the library adds when it is more than a few KB (display libraries with fonts, TLS, JSON parsers).
 - Prefer fewer, useful instructions over a copy of the whole API. Skip setup and low level calls that `init` or settings already cover. Group related reads. Typical sensor: 2 to 6 instructions.
-- Settings: pins, addresses, counts, models. Label each in plain words with the allowed values.
+- Settings: pins, addresses, counts, models, at most 8. Label each in plain words with the allowed values. `type` is `int`, `bool` or `pin`.
+- Every GPIO the library drives or reads is a setting with `"type": "pin"`, never `int`. The app shows the same pin picker as for tags and checks the pin against the board (reserved, used twice). Give a pin no `default` unless the chip has a normal one (I2C SDA 21 and SCL 22 on the original ESP32); the app asks for it when the library is added. Name settings plainly (`pin`, `sda`, `scl`, `cs`); the app does not guess from names.
 - id is lowercase and short, unique, and not `mqtt` (the firmware has that itself). espLadder has no built-in libraries: a screen, a sensor or a chip is always a library like this one. Analog in, analog out, pulse in and pulse out on a pin of the board are tag kinds, not libraries; do not make a library for them.
 
 ## Checks before you answer
@@ -113,4 +114,4 @@ The C++ is not compiled until the user builds the firmware (build and upload), s
 The DHT function `readTemperature(bool S, bool force)` takes S = true for Fahrenheit. Expose it as two instructions (DHT_TEMP_C using `{obj}.readTemperature(false)`, DHT_TEMP_F using `{obj}.readTemperature(true)`) and DHT_HUMIDITY using `{obj}.readHumidity()`, ret float, setting `pin` and sensor model, `init` `{obj}.begin();`, include `DHT.h`, dep `adafruit/DHT sensor library`. Note that NaN means a failed read.
 
 ## After the manifest
-Tell the user: Add library > Add your own > Paste a library definition... > OK, set the instance settings (pin and so on) on the library page, then press Download, which offers to build the library into the firmware once. With a `files` block the app asks first and writes the files itself, nothing is copied by hand. After that the instructions appear in the Library menu and later downloads need no reflash.
+Tell the user: Add library > Add your own > Paste a library definition... > OK, pick the pins and settings in the form that opens, then press Download, which offers to build the library into the firmware once. With a `files` block the app asks first and writes the files itself, nothing is copied by hand. After that the instructions appear in the Library menu and later downloads need no reflash.

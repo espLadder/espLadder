@@ -669,3 +669,6 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .tpform { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .tpform label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .tpform input:not([type=checkbox]), .tpform select { flex: 0 0 60%; }
+/* a pasted library definition that failed the check */
+.manerr { border: 1px solid var(--bad); border-radius: 6px; padding: 6px 10px; margin: 6px 0; }
+.manerr ul { margin: 4px 0 6px 18px; padding: 0; max-height: 180px; overflow: auto; }

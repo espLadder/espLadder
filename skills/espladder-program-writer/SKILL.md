@@ -110,7 +110,7 @@ Rules:
 
 First add an instance to the top level `libs`: `{ "name": "<instance name>", "id": "<library id>", "settings": { ... } }`. In the element, `lib` is the instance name, `fn` is the function id (lower case, shown below), `args` is an array of strings in order (numbers, tag names, or text in double quotes for strings), `ret` is the result tag name or `""`. Max 8 instances. Download of a program that uses libraries needs a one time firmware build, the editor offers it.
 
-Only use libraries whose definition the user gave you. Their functions, arguments and settings are in that definition; copy the definition into `manifests` under its id.
+Only use libraries whose definition the user gave you. Their functions, arguments and settings are in that definition; copy the definition into `manifests` under its id. A setting of type `pin` is a GPIO number: give it the pin the user wired, following the pin rules (not used by a tag, not reserved, not an expander pin); leave it `null` only when the user has not said, and tell them Download stops until it is set.
 
 A rung with no conditions, only outputs, is always true and runs every scan. Use that for scaling and similar work that should always run.
 

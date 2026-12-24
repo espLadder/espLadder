@@ -102,6 +102,9 @@ export const HELP = [
     what: 'A parameter is missing or in the wrong form (text needs quotes, a branch needs a leg).', fix: 'Right-click the instruction and choose Edit parameters.', go: null },
   { id: 'prog-none', group: 'Programs and rungs', match: /nothing will execute|call-only but nothing calls/, title: 'Nothing will run',
     what: 'No program runs by itself, or a call-only program is never called.', fix: 'Set a run mode (Every scan, Timer based, Once at start) or add a JSR.', go: null },
+  { id: 'lib-pin', group: 'Libraries', match: /has no pin set for|the pin ".*" is not set|a library pin needs|\w+\.\w+\) is reserved/, title: 'Library pins',
+    what: 'A library setting of type pin is a GPIO of the board, picked when the library is added and on its library page, with the same picker as a tag pin. It is checked like a tag pin: not reserved, in the board\'s pin list, not used by a tag or another library, never an expander pin. A library the board itself needs may use pins the board reserves for it. An empty pin lets you edit and simulate, but Download stops until it is set.',
+    fix: 'Open the library page (click the library under Libraries) and pick the pin.', go: 'libs' },
   { id: 'libs', group: 'Libraries', match: /has no library definition|At most 8 library/, title: 'Library setup',
     what: 'A library instance has no library definition, or there are more than 8 instances.', fix: 'Open Library Manager and remove or re-add the instance.', go: 'libs' },
   // ---- guides (no Console message; opened from the MQTT card) ----

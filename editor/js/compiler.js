@@ -5,7 +5,7 @@ import { DEV_BASE, deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, 
 const MAX_RETAIN = 256;
 import { buildPackage } from './package.js';
 import { pinLabel, EXP_BASE, boardNetworks } from './boardcheck.js';
-import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE } from './libs.js';
+import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
 
 // Chip facts for the analog kinds (not board facts: every board with the chip has them).
 // DAC: pins with a real analog output. ADC: pins that can read a voltage; adc2 ones do not work while WiFi is on (ESP32) or may fail.
@@ -339,11 +339,26 @@ export function compileProject(project, board) {
   }
 
   const scanMs = Math.min(1000, Math.max(1, project.scanMs | 0 || 10));
-  const libs = [];
+  const libs = [], emptyLibPins = [];
   for (const inst of project.libs || []) {
     const man = getManifest(project, inst.id);
     if (!man) { err(`Library ${inst.name} has no library definition "${inst.id}"`, 'libs'); continue; }
-    libs.push({ name: man.id, hash: manifestHash(man), args: (man.settings || []).map((st) => Math.trunc(+(inst.settings?.[st.name] ?? st.default ?? 0)) || 0) });
+    libs.push({ name: man.id, hash: manifestHash(man), args: (man.settings || []).map((st) => settingValue(inst, st)) });
+    // Library pins are checked like tag pins. A library the board itself asks for may use pins the board reserves for it.
+    const boardLib = !!(board && !board.none && inst.needBy && inst.needBy === board.id);
+    for (const { setting, pin } of libPins(inst, man)) {
+      const who = `${inst.name}.${setting.name}`;
+      if (pin === null) { emptyLibPins.push({ lib: inst.name, setting: setting.name, label: setting.label || setting.name }); warn(`Library ${inst.name}: the pin "${setting.label || setting.name}" is not set. Download stops until it is (Libraries, ${inst.name})`, 'libs'); continue; }
+      const lbl = pinLabel(board, pin);
+      if (pin >= EXP_BASE) { err(`${lbl} (${who}) is an expander pin; a library pin needs a GPIO pin of the board itself`, 'libs'); continue; }
+      if (board && !board.none && !boardLib) {
+        const r = reservedInfo(pin);
+        if (r) { err(`${lbl} (${who}) is reserved: ${r.why}`, 'libs'); continue; }
+        if (!pinInfo(pin)) { err(`${lbl} (${who}) is not in the pin list for ${board.name}`, 'libs'); continue; }
+      }
+      if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${who}"`, 'libs'); continue; }
+      usedPins.set(pin, who);
+    }
   }
   if (libs.length > 8) err('At most 8 library instances', 'libs');
   const retains = [];
@@ -361,5 +376,5 @@ export function compileProject(project, board) {
   const ok = errors.length === 0;
   const bytes = ok ? buildPackage({ scanMs, nSlots: Math.min(sm.total, DT_SIZE), inputs, outputs, inits, progs, libs, strings: Uint8Array.from(strBytes), retains, retainPeriod: retains.length ? retainPeriod : 0, aios }) : null;
   for (const m of buildMqttMap(project).problems) warn(m, 'Tags');
-  return { ok, errors, warnings, bytes, stats: { rungs: totalRungs, programs: project.programs.length, codeBytes: progs.reduce((a, p) => a + p.code.length, 0), inputs: inputs.filter((i) => i.pin < DEV_BASE).length, outputs: outputs.length, aios: aios.length, tags: project.tags.length, slots: sm.total } };
+  return { ok, errors, warnings, bytes, stats: { rungs: totalRungs, programs: project.programs.length, codeBytes: progs.reduce((a, p) => a + p.code.length, 0), inputs: inputs.filter((i) => i.pin < DEV_BASE).length, outputs: outputs.length, aios: aios.length, emptyLibPins, tags: project.tags.length, slots: sm.total } };
 }
