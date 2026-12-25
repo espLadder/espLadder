@@ -1,4 +1,4 @@
-import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, DEVICE_SOURCES, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW } from './model.js';
+import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW } from './model.js';
 import { compileProject } from './compiler.js';
 import { parsePackage, crc32, OLD_PACKAGE } from './package.js';
 import { scan, createRuntime, initTable, applyForces } from './vm.js';
@@ -2064,7 +2064,7 @@ function drawTags() {
       <td><input data-f="name" value="${esc(t.name)}" spellcheck="false"></td>
       <td><select data-f="type">${TYPES.map((k) => `<option ${ty === k ? 'selected' : ''}>${k}</option>`).join('')}</select></td>
       <td><select data-f="kind" ${['BOOL', 'INT', 'REAL'].includes(ty) ? '' : 'disabled'}>${kindsFor(ty).map((k) => `<option value="${k}" ${t.kind === k ? 'selected' : ''}>${kindLabel(k)}</option>`).join('')}</select></td>
-      <td>${dev ? `<select data-f="src" title="The board keeps this tag up to date. Read only in ladder.">${DEVICE_SOURCES.filter((s) => s.type === ty).map((s) => `<option value="${s.id}" ${t.src === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : `<select data-f="pin" ${phys ? '' : 'disabled'}>${phys ? pinOptions(t.pin, t.kind, t) : '<option>internal</option>'}</select>`}</td>
+      <td>${dev ? `<select data-f="src" title="The board keeps this tag up to date. Read only in ladder.">${deviceSources(project).filter((s) => s.type === ty).map((s) => `<option value="${s.id}" ${t.src === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : `<select data-f="pin" ${phys ? '' : 'disabled'}>${phys ? pinOptions(t.pin, t.kind, t) : '<option>internal</option>'}</select>`}</td>
       <td><select data-f="pull" ${(t.kind === 'input' && bool) || (pk && t.kind === 'pulseIn') ? '' : 'disabled'}>${['none', 'up', 'down'].map((x) => `<option ${t.pull === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
       <td class="c"><input type="checkbox" data-f="invert" ${t.invert ? 'checked' : ''} ${phys && !(pk && t.kind.startsWith('analog')) ? '' : 'disabled'}></td>
       <td>${preset}</td>
@@ -2128,13 +2128,13 @@ function onTagsChange(e) {
     t.type = e.target.value;
     if (!['BOOL', 'INT', 'REAL'].includes(t.type)) { delete t.mqtt; delete t.topic; }
     if (t.type !== 'BOOL') { t.kind = t.kind === 'device' ? 'device' : 'memory'; t.pin = null; t.pull = 'none'; t.invert = false; }
-    if (t.kind === 'device' && deviceSource(t.src)?.type !== t.type) { t.kind = 'memory'; delete t.src; }
+    if (t.kind === 'device' && deviceSource(t.src, project)?.type !== t.type) { t.kind = 'memory'; delete t.src; }
     if (t.type === 'TIMER') t.preset = t.preset ?? 1000; else if (t.type === 'COUNTER') t.preset = t.preset ?? 10;
     if (t.type === 'INT' || t.type === 'REAL') t.init = t.init ?? 0;
   } else if (f === 'src') t.src = +e.target.value;
   else if (f === 'kind') {
     t.kind = e.target.value;
-    if (t.kind === 'device') { t.pin = null; t.pull = 'none'; t.invert = false; if (deviceSource(t.src)?.type !== t.type) t.src = DEVICE_SOURCES.find((s) => s.type === (t.type || 'BOOL'))?.id; }
+    if (t.kind === 'device') { t.pin = null; t.pull = 'none'; t.invert = false; if (deviceSource(t.src, project)?.type !== t.type) t.src = deviceSources(project).find((s) => s.type === (t.type || 'BOOL'))?.id; }
     else delete t.src;
     if (t.kind === 'memory' || isPinKind(t.kind)) { t.pin = null; t.pull = 'none'; t.invert = false; }
     else if (t.kind === 'input' && t.pull === 'none' && t.pin === null) t.pull = 'up';
@@ -4477,6 +4477,18 @@ function updateProgTimes() {
 }
 function stopTimers() { clearInterval(simTimer); clearInterval(liveTimer); simTimer = liveTimer = null; }
 
+// A library chip that stopped answering, or answers again: the board keeps the last few as [number, library, 1 lost | 2 back].
+let lastIoEv = -1;
+function ioEvents(list) {
+  if (!Array.isArray(list)) return;
+  for (const [seq, inst, kind] of list) {
+    if (seq <= lastIoEv && !(lastIoEv > 60000 && seq < 1000)) continue;
+    lastIoEv = seq;
+    const name = project.libs?.[inst]?.name || `Library ${inst + 1}`;
+    if (kind === 1) cons('warn', `${name} is not answering. Check its wiring and address.`);
+    else if (kind === 2) cons('info', `${name} is back.`);
+  }
+}
 async function pollLive() {
   if (polling) return;
   polling = true;
@@ -4484,6 +4496,7 @@ async function pollLive() {
     const s = await dev.getState(project.deviceHost);
     live = { ok: true, run: s.run, scan: `${s.scanUs} us (avg ${s.avgUs ?? '?'}, max ${s.scanMaxUs})${s.over ? `, ${s.over} overrun${s.over === 1 ? '' : 's'}` : ''}` };
     liveProg = s.pus ? { us: s.pus, max: s.pmax || [] } : null;
+    ioEvents(s.ev);
     updateProgTimes();
     if (s.data !== lastBits) { lastBits = s.data; dev.decodeTable(s.data, dt); refreshRungs(); if (tab === 'tags') refreshValues(); }
   } catch { live.ok = false; }
@@ -4519,7 +4532,7 @@ function setMode(m) {
       }, 50);
     }
   } else if (m === 'live') {
-    dt.fill(0); lastBits = '';
+    dt.fill(0); lastBits = ''; lastIoEv = -1;
     syncDeviceState();
     pollLive();
     liveTimer = setInterval(pollLive, 250);

@@ -2569,9 +2569,118 @@ if (gpp.status === 0) {
     const edit = part('online edit keeps relay 1 on and does not blink it');
     ok(edit.join('|') === 'W 32 1 1|W 32 2 0|W 32 1 1|W 32 3 252|driven 1' && !edit.slice(1).includes('W 32 1 0'), 'an online edit keeps relay 1 on, never writing it off in between: ' + edit.join('|'));
     ok(part('an inverted output starts at its off level (high) and is enabled after it is written').join('|') === 'W 33 2 0|W 33 1 8|W 33 3 247|driven 8', 'an inverted output starts high, written before it is enabled');
-    ok(part('a chip that does not answer').join('|') === 'W 34 2 0|start 0|R 34 0 1|ok 0', 'a chip that does not answer is reported, nothing more is sent at start');
+    ok(part('a chip that does not answer').join('|') === 'W 34 2 0|start 0|ok 0', 'a chip that does not answer is reported, nothing more is sent at start, and it is lost at once so the scan never talks to it');
     ok(part('a channel or instance that does not exist reads 0 and writes nothing').join('|') === 'get 0 0 0', 'a missing channel or instance reads 0');
   }
+}
+
+// ---- lost chips, two chips on one bus, and the retain timing (ticket 9) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinlost-'));
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  fs.writeFileSync(path.join(d, 'tca9554_pins.h'), lib.include.map((h) => `#include "${h}"`).join('\n') + '\n' + lib.preamble + '\n');
+  const exe = path.join(d, 'pinlost_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'pinlost_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the lost chip test compiles without warnings: ' + b.stderr.slice(0, 600));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const line = (start) => out.split('\n').find((l) => l.startsWith(start)) || '';
+    ok(line('one bus:') === 'one bus: driven 1 8, inputs 1 1 0 0', 'two chips on one bus: each is addressed on its own: ' + line('one bus:'));
+    ok(line('two buses:') === 'two buses: driven 0 8', 'two buses: the same address on each is two chips: ' + line('two buses:'));
+    ok(line('1 failure:') === '1 failure: still the last value in4 1, answering 1', 'one failed transfer keeps the last value');
+    ok(line('2 failures:') === '2 failures: in4 1, answering 1, events 0', 'two failures in a row are not yet a lost chip');
+    ok(/^3 failures: lost 1, in4 0 \(off\), in5 1 \(retain keeps it\), holds in4 1 in5 0, in6 1 \(inverted off\), events 1 kind 1 inst 0$/.test(line('3 failures:')), 'three in a row: lost, inputs off (an inverted one reads off too), a retained input keeps its value: ' + line('3 failures:'));
+    ok(line('the other chip') === 'the other chip keeps working: in4 1 answering 1', 'the chip next to it is not affected');
+    ok(line('lost for 4 s') === 'lost for 4 s: the longest scan cost 0 ms of bus time, the retries failed 3 times, still lost 1, events 1', 'a lost chip costs the scan no bus time and the retry runs once a second, apart from the scan: ' + line('lost for 4 s'));
+    ok(line('back:') === 'back: lost 0, answering 1, events 2 kind 2, driven 1', 'a chip that answers again is set up from the start and the held output is written: ' + line('back:'));
+    ok(line('missing at power-up:') === 'missing at power-up: start 0, lost 1, events 1, holds retained 0, holds other 1, in4 0', 'a chip missing at power-up is lost at once and a retained input keeps its saved value: ' + line('missing at power-up:'));
+    ok(line('its first scan') === 'its first scan costs 0 ms', 'the first scan with the chip missing does not wait for it');
+  }
+  const exe2 = path.join(d, 'retain_host');
+  const b2 = spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe2, path.join(here, 'retain_host.cpp')], { encoding: 'utf8' });
+  ok(b2.status === 0 && !b2.stderr, 'the retain timing test compiles without warnings: ' + b2.stderr.slice(0, 600));
+  if (b2.status === 0) {
+    const out = spawnSync(exe2, [], { encoding: 'utf8' }).stdout;
+    const line = (start) => out.split('\n').find((l) => l.startsWith(start)) || '';
+    ok(line('input slots:') === 'input slots: 1 0 1 1 1 0', 'a digital, analog or pulse input is an input tag; a memory tag and a device value are not: ' + line('input slots:'));
+    ok(line('before the period') === 'before the period (t=10s): 0', 'nothing is written before the retain period');
+    ok(line('first period') === 'first period: the memory tag and the device value, inputs wait (t=30s): 2 20 50', 'other tags keep the save period they have: ' + line('first period'));
+    ok(line('14 minutes') === '14 minutes (t=840s): 2 20 50', 'input tags are not written at the retain period');
+    ok(line('15 minutes:') === '15 minutes: every input is written once (nothing is known of them yet), and the others (t=900s): 6 10 20 30 31 40 50', 'input tags are written at 15 minutes: ' + line('15 minutes:'));
+    ok(line('no change') === 'no change, no write (t=930s): 2 20 50', 'an input that did not change is not written');
+    ok(line('an input changed 1 minute') === 'an input changed 1 minute after its last write: it waits (t=960s): 2 20 50', 'a changed input waits for the 15 minute window');
+    ok(line('30 minutes:') === '30 minutes: only the input that changed (t=1800s): 3 20 40 50', 'at the next window only the input that changed is written: ' + line('30 minutes:'));
+    ok(line('primed, unchanged:') === 'primed, unchanged: 2 written', 'after power-up the restored inputs count as saved');
+    ok(line('period 1 h, at 15 min') === 'period 1 h, at 15 min: 4 written (the input, changed)' && line('period 1 h, at 1 h') === 'period 1 h, at 1 h: 2 written (the others)', 'a retain period longer than 15 minutes only slows the other tags');
+  }
+}
+
+// ---- shared wires and wiring errors (ticket 9) ----
+{
+  const { checkWiring, i2cBuses, spiBuses } = await import('../editor/js/libwiring.js');
+  const { deviceSources, deviceSource, DEV_LIB_BASE } = await import('../editor/js/model.js');
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  const raw = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const brd = (id) => checkBoard(raw.find((b) => b.id === id)).board;
+  const s3 = brd('esp32_s3_devkitc_1'), c3 = brd('esp32_c3_devkitm_1');
+  const spiLib = { id: 'spichip', name: 'SPI chip', version: '1.0.0', include: [], preamble: 'class SpiChip : public PinLib {};', type: 'SpiChip', new: 'new SpiChip()',
+    settings: [{ name: 'sck', type: 'pin', role: 'sck' }, { name: 'miso', type: 'pin', role: 'miso' }, { name: 'mosi', type: 'pin', role: 'mosi' }, { name: 'cs', type: 'pin', role: 'cs' }], pins: [{ count: 4, kinds: ['input'] }] };
+  const inst = (id, name, settings) => ({ id, name, settings, pins: Array.from({ length: 8 }, (_, i) => ({ ch: i, number: 0 })) });
+  const mkp = (b, ...libs) => {
+    const pr = newProject(b);
+    pr.manifests = { tca9554: JSON.parse(JSON.stringify(lib)), spichip: JSON.parse(JSON.stringify(spiLib)) };
+    pr.libs = libs.map((l) => ({ ...l, pins: l.id === 'spichip' ? [0, 1, 2, 3].map((i) => ({ ch: i, number: 300 + i })) : l.pins.map((p, i) => ({ ...p, number: 100 + libs.indexOf(l) * 10 + i })) }));
+    return pr;
+  };
+  const A = inst('tca9554', 'IO1', { sda: 4, scl: 5, addr: 32 }), B = inst('tca9554', 'IO2', { sda: 4, scl: 5, addr: 33 });
+  const errs = (pr, b) => compileProject(pr, b).errors.map((e) => e.msg);
+  let pr = mkp(s3, A, B);
+  ok(checkWiring(pr, s3).length === 0 && !errs(pr, s3).some((m) => /used by both/.test(m)), 'two libraries on the same SDA and SCL share them: one bus, no error: ' + errs(pr, s3).join(' | '));
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 4, scl: 5, addr: 32 }));
+  ok(checkWiring(pr, s3).some((m) => /IO1 and IO2 are both at address 32/.test(m)), 'the same address twice on one bus is an error');
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 6, scl: 7, addr: 32 }));
+  ok(checkWiring(pr, s3).length === 0 && errs(pr, s3).length === 0, 'the same address on two buses is fine: ' + errs(pr, s3).join('|'));
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 4, scl: 6, addr: 33 }));
+  ok(checkWiring(pr, s3).some((m) => /share SDA .* but not SCL/.test(m)), 'one wire shared and the other not is an error: ' + checkWiring(pr, s3).join('|'));
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 6, scl: 7, addr: 33 }), inst('tca9554', 'IO3', { sda: 8, scl: 9, addr: 34 }));
+  ok(checkWiring(pr, s3).some((m) => /2 I2C buses/.test(m) && /3 different/.test(m)), 'more I2C buses than the chip has is an error: ' + checkWiring(pr, s3).join('|'));
+  pr = mkp(c3, A, inst('tca9554', 'IO2', { sda: 6, scl: 7, addr: 33 }));
+  ok(checkWiring(pr, c3).some((m) => /1 I2C bus,/.test(m)), 'the C3 has one I2C bus');
+  ok(i2cBuses('ESP32') === 2 && i2cBuses('ESP32-C6') === 1 && i2cBuses('ESP32-S3') === 2, 'I2C buses per chip');
+  ok(spiBuses('ESP32', null) === 2 && spiBuses('ESP32-C3', null) === 1 && spiBuses('ESP32', { ethernet: { chip: 'w5500' } }) === 1 && spiBuses('ESP32-C3', { ethernet: { chip: 'w5500' } }) === 0, 'SPI buses per chip, one less with a W5500');
+  const S1 = inst('spichip', 'SP1', { sck: 12, miso: 13, mosi: 11, cs: 10 });
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 12, miso: 13, mosi: 11, cs: 14 }));
+  ok(checkWiring(pr, s3).length === 0 && !errs(pr, s3).some((m) => /used by both/.test(m)), 'two SPI libraries share SCK, MISO and MOSI: ' + errs(pr, s3).join('|'));
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 12, miso: 13, mosi: 11, cs: 10 }));
+  ok(errs(pr, s3).some((m) => /used by both/.test(m)), 'a chip select is never shared');
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 12, miso: 13, mosi: 15, cs: 14 }));
+  ok(checkWiring(pr, s3).some((m) => /share SCK and MISO .* but not MOSI/.test(m)), 'two of three SPI wires shared is an error');
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 16, miso: 17, mosi: 18, cs: 14 }), inst('spichip', 'SP3', { sck: 19, miso: 20, mosi: 21, cs: 22 }));
+  ok(checkWiring(pr, s3).some((m) => /2 SPI buses/.test(m)), 'more SPI buses than the chip has is an error');
+  const eth = { ...s3, ethernet: { chip: 'w5500', cs: 40 } };
+  pr = mkp(eth, S1, inst('spichip', 'SP2', { sck: 16, miso: 17, mosi: 18, cs: 14 }));
+  ok(checkWiring(pr, eth).some((m) => /with its Ethernet chip/.test(m) && /1 SPI bus/.test(m)), 'a W5500 takes one SPI bus');
+  // a pin a library setting uses with a different role, or a tag, is still refused
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 5, scl: 4, addr: 33 }));
+  ok(errs(pr, s3).some((m) => /used by both/.test(m)), 'a pin used as SDA by one and SCL by another is refused');
+  // "<library> answering" device values
+  pr = mkp(s3, A, B);
+  ok(deviceSources(pr).some((x) => x.id === DEV_LIB_BASE && x.name === 'IO1 answering' && x.type === 'BOOL') && deviceSources(pr).some((x) => x.id === DEV_LIB_BASE + 1 && x.name === 'IO2 answering'), 'each library that supplies pins gets an "answering" device value');
+  ok(deviceSource(DEV_LIB_BASE, pr)?.name === 'IO1 answering' && deviceSource(DEV_LIB_BASE) === null, 'the library device values only exist with the project');
+  pr.tags.push({ name: 'IO1ok', type: 'BOOL', kind: 'device', src: DEV_LIB_BASE, desc: '', pin: null, pull: 'none', invert: false });
+  const cr = compileProject(pr, s3);
+  ok(cr.ok && parsePackage(cr.bytes).inputs.some((i) => i.source === 2 && i.number === DEV_LIB_BASE), 'a device tag "IO1 answering" compiles to source 2, number 64');
+  pr.libs = [];
+  ok(compileProject(pr, s3).errors.some((e) => /IO1ok/.test(e.msg)), 'the device tag gets an error when its library is gone');
+  const cppV = fs.readFileSync(path.join(here, '../firmware/src/ladder_vm.h'), 'utf8');
+  ok(+/#define DEV_LIB_BASE (\d+)/.exec(cppV)[1] === DEV_LIB_BASE, 'DEV_LIB_BASE is the same in the editor and the firmware');
+  // Retain on a tag on a library pin reaches the firmware as flag bit 0 of the input entry
+  const rp = mkp(s3, A); rp.tags.push({ name: 'In1', type: 'BOOL', kind: 'input', pin: 100, pull: 'none', invert: false, retain: true, desc: '' }, { name: 'In2', type: 'BOOL', kind: 'input', pin: 101, pull: 'none', invert: false, desc: '' });
+  rp.libs[0].pins = [{ ch: 0, number: 100 }, { ch: 1, number: 101 }];
+  const rcr = compileProject(rp, s3);
+  ok(rcr.ok, 'the retain flag project compiles: ' + JSON.stringify(rcr.errors));
+  const rpk = parsePackage(rcr.bytes);
+  ok(rpk.inputs.find((i) => i.source === 1 && i.number === 0)?.flags === 1 && rpk.inputs.find((i) => i.source === 1 && i.number === 1)?.flags === 0, 'a retained input on a library pin carries the Retain flag');
 }
 
 // ---- pins from a library: the editor side (ticket 7) ----

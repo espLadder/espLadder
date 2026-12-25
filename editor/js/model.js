@@ -59,7 +59,18 @@ export const DEVICE_SOURCES = [
   { id: 16, name: 'MQTT last connect error (0 none, 4 bad login, 5 not allowed, 3 broker unavailable, -2 no answer, -4 timed out)', type: 'INT' },
   { id: 17, name: 'Sparkplug B online (birth sent, session open)', type: 'BOOL' },
 ];
-export const deviceSource = (id) => DEVICE_SOURCES.find((s) => s.id === id) || null;
+// "<library> answering": one device value for each library instance that supplies pins, source id DEV_LIB_BASE + the instance number.
+// 1 while its chip answers (DEV_LIB_BASE in ladder_vm.h). Instances are numbered as in the project's libs list.
+export const DEV_LIB_BASE = 64;
+export function deviceSources(project) {
+  const out = DEVICE_SOURCES.slice();
+  (project?.libs || []).forEach((l, i) => {
+    const m = project.manifests?.[l.id];
+    if (Array.isArray(m?.pins) && m.pins.length) out.push({ id: DEV_LIB_BASE + i, name: `${l.name} answering`, type: 'BOOL' });
+  });
+  return out;
+}
+export const deviceSource = (id, project) => (project ? deviceSources(project) : DEVICE_SOURCES).find((s) => s.id === id) || null;
 export const kindsFor = (type) => (type === 'BOOL' ? KINDS : type === 'INT' ? ['memory', 'device', ...PIN_KINDS] : ['memory', 'device']);
 export const TYPES = ['BOOL', 'INT', 'REAL', 'TIMER', 'COUNTER'];
 export const TYPE_SIZE = { BOOL: 1, INT: 1, REAL: 1, TIMER: 5, COUNTER: 7, PULSEIN: 3, PULSEOUT: 2 };

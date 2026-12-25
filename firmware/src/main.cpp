@@ -16,6 +16,7 @@
 #include <Wire.h>
 #include "ladder_vm.h"
 #include "pinrt_core.h"
+#include "retain_core.h"
 #include "ioext.h"
 #include "mqtt.h"
 #include "trend_core.h"
@@ -72,7 +73,7 @@ static void applyForcesNow();  // defined with the other force helpers below, us
 // Retain: tag values saved to NVS ("retain" namespace, key = slot as decimal string) every retainPeriodS.
 // loadRetain() restores them on boot; clearRetain() wipes the namespace on a full download;
 // saveRetain() runs from loop() periodically.
-static uint32_t retainLastSave = 0;
+static RetainGate retainGate;
 static void loadRetain() {  // call from within progLock on boot
   if (!prog.nRetain || !prog.retainPeriodS) return;
   Preferences rp;
@@ -82,20 +83,20 @@ static void loadRetain() {  // call from within progLock on boot
     if (s < LVM_DT_SIZE) { char key[8]; itoa(s, key, 10); if (rp.isKey(key)) dt[s] = rp.getInt(key, dt[s]); }
   }
   rp.end();
+  retainGate.prime(&prog, dt);  // what was just restored is what flash holds
 }
 static void clearRetain() {  // call outside progLock on a full download
   Preferences rp; rp.begin("retain", false); rp.clear(); rp.end();
-  retainLastSave = millis();
+  retainGate.reset(millis());
 }
-static void saveRetain() {  // call from loop(); copies values under lock, writes NVS without lock
+static void saveRetain() {  // call from loop(); picks the values under lock, writes NVS without lock (retain_core.h says which and when)
   if (!progValid || !prog.nRetain || !prog.retainPeriodS) return;
-  if ((uint32_t)(millis() - retainLastSave) < (uint32_t)prog.retainPeriodS * 1000) return;
-  retainLastSave = millis();
-  int32_t vals[LVM_MAX_RETAIN]; uint16_t slots[LVM_MAX_RETAIN]; uint16_t n;
+  int32_t vals[LVM_MAX_RETAIN]; uint16_t slots[LVM_MAX_RETAIN]; uint16_t idx[LVM_MAX_RETAIN]; int n;
   xSemaphoreTake(progLock, portMAX_DELAY);
-  n = prog.nRetain;
-  for (int i = 0; i < n; i++) { slots[i] = prog.retain[i]; vals[i] = dt[slots[i]]; }
+  n = retainGate.due(&prog, dt, millis(), idx);
+  for (int i = 0; i < n; i++) { slots[i] = prog.retain[idx[i]]; vals[i] = dt[slots[i]]; }
   xSemaphoreGive(progLock);
+  if (!n) return;
   Preferences rp; rp.begin("retain", false);
   for (int i = 0; i < n; i++) { char key[8]; itoa(slots[i], key, 10); rp.putInt(key, vals[i]); }
   rp.end();
@@ -132,36 +133,64 @@ static String bytesToHex(const uint8_t* b, size_t n) {
 // A pin entry of the program is a GPIO of the board (source 0) or a pin a library supplies (source 1), see ladder_vm.h.
 // Library pins are read once before a scan and written once after it, a chip at a time (pinrt_core.h), not one pin at a time.
 // espLadder owns the I2C bus and hands it to the libraries: they never start Wire themselves.
+// Two I2C buses at most (one on the ESP32-C3 and C6: SOC_I2C_NUM), 400 kHz, a 10 ms timeout, and one lock per bus held for one
+// transfer at a time, so the scan and the background retry of a lost chip never mix two transfers on the wires.
+#ifndef SOC_I2C_NUM
+  #define SOC_I2C_NUM 1
+#endif
+#if SOC_I2C_NUM > 1
+  #define PIN_BUSES 2
+  #define WIRE_SECOND (&Wire1)
+#else
+  #define PIN_BUSES 1
+  #define WIRE_SECOND (&Wire)   // never used: only one bus
+#endif
 struct WireBus : PinBus {
-  bool write(uint8_t addr, const uint8_t* buf, uint8_t n) override { Wire.beginTransmission(addr); Wire.write(buf, n); return Wire.endTransmission() == 0; }
+  TwoWire* w = nullptr; SemaphoreHandle_t lock = nullptr;
+  int sda = -1, scl = -1; bool used = false;
+  bool write(uint8_t addr, const uint8_t* buf, uint8_t n) override {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    w->beginTransmission(addr); w->write(buf, n); bool ok = w->endTransmission() == 0;
+    xSemaphoreGive(lock);
+    return ok;
+  }
   bool read(uint8_t addr, int reg, uint8_t* buf, uint8_t n) override {
-    if (reg >= 0) { Wire.beginTransmission(addr); Wire.write((uint8_t)reg); if (Wire.endTransmission(false) != 0) return false; }
-    if (Wire.requestFrom((int)addr, (int)n) != n) return false;
-    for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
-    return true;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool ok = true;
+    if (reg >= 0) { w->beginTransmission(addr); w->write((uint8_t)reg); ok = w->endTransmission(false) == 0; }
+    if (ok) ok = w->requestFrom((int)addr, (int)n) == n;
+    if (ok) for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)w->read();
+    xSemaphoreGive(lock);
+    return ok;
   }
 };
-static WireBus wireBus;
-static int busSda = -1, busScl = -1;
-static PinBus* busFor(const PinWiring& w) {  // the bus a library is wired to, started when first asked for
+static WireBus wireBus[2];
+static PinBus* busFor(const PinWiring& w) {  // the bus a library is wired to: the same two wires are one bus, started when first asked for
   if (w.sda < 0 || w.scl < 0) return nullptr;
-  if (w.sda != busSda || w.scl != busScl) {
-    if (busSda >= 0) Wire.end();
-    Wire.begin(w.sda, w.scl);
-    Wire.setClock(400000);
-    Wire.setTimeOut(10);
-    busSda = w.sda; busScl = w.scl;
+  for (int i = 0; i < PIN_BUSES; i++) if (wireBus[i].sda == w.sda && wireBus[i].scl == w.scl) { wireBus[i].used = true; return &wireBus[i]; }
+  for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used) {   // a free bus: start it on these wires
+    WireBus& b = wireBus[i];
+    if (!b.lock) b.lock = xSemaphoreCreateMutex();
+    b.w = i == 0 ? &Wire : WIRE_SECOND;
+    if (b.sda >= 0) b.w->end();
+    b.w->begin(w.sda, w.scl); b.w->setClock(400000); b.w->setTimeOut(10);
+    b.sda = w.sda; b.scl = w.scl; b.used = true;
+    return &b;
   }
-  return &wireBus;
+  return nullptr;   // the editor refuses a project that needs more buses than the chip has
 }
 static PinRuntime pinrt;
+static SemaphoreHandle_t pinLock;   // a program load and the background retry of a lost chip never touch the library objects together
 static void pinsBind() {  // after the libraries of the program are attached
+  for (int i = 0; i < PIN_BUSES; i++) wireBus[i].used = false;
   for (int i = 0; i < prog.nLib; i++) {
     PinWiring w;
     PinLib* pl = lvm_pinlib(i, &w);
     pinrt.bind(i, pl, pl ? busFor(w) : nullptr);
   }
+  for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used && wireBus[i].sda >= 0) { wireBus[i].w->end(); wireBus[i].sda = wireBus[i].scl = -1; }  // no library uses it any more
 }
+static inline bool ioHolds(const LvmInput& e) { return e.source != LVM_SRC_LIB || pinrt.holds(e.index, e.number); }  // false: a retained input of a lost chip keeps its tag value
 static inline int ioRead(const LvmInput& e) { return e.source == LVM_SRC_LIB ? (pinrt.get(e.index, e.number) ? 1 : 0) : digitalRead(e.number); }
 static inline void ioWrite(const LvmOutput& e, int v) {
   if (e.source == LVM_SRC_LIB) pinrt.put(e.index, e.number, v != 0);
@@ -197,6 +226,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   if (e) { free(npp); return e; }
   LvmProgram& np = *npp;
   xSemaphoreTake(progLock, portMAX_DELAY);
+  xSemaphoreTake(pinLock, portMAX_DELAY);
   int oldSlots = progValid ? prog.nSlots : 0;
   bool bumpless = keep && progValid;
   if (progValid) {
@@ -213,9 +243,10 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   }
   pinrt.unbindAll();  // the library objects are made again below
   int le = lvm_libs_attach(&np);  // creates the library objects, refuses a library this firmware lacks or that differs
-  if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGive(progLock); return le; }
+  if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGive(pinLock); xSemaphoreGive(progLock); return le; }
   prog = np;
   free(npp);  // the code buffer now belongs to `prog`
+  retainGate.forget();
   progValid = true;
   pinsBind();
   if (bumpless) {
@@ -231,6 +262,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   aio_begin(&prog, dt);  // after the data table is set: a kept pulse count carries on
   progCrc = lvm_crc32(buf, len - 4);
   applyForcesNow();  // a download must not leave a forced slot showing the program's value
+  xSemaphoreGive(pinLock);
   xSemaphoreGive(progLock);
   if (persist) {
     if (!bumpless) clearRetain();  // new slot layout: wipe stale NVS data
@@ -308,7 +340,11 @@ static void updateSlowDevTags() {
   v[13] = core0.read((uint32_t)micros());  // always, so its window keeps a steady one second whether or not a tag reads it
   v[14] = mqtt_ready() ? 1 : 0; v[15] = mqtt_connected() ? 1 : 0; v[16] = mqtt_last_error(); v[17] = mqtt_sp_online() ? 1 : 0;
   xSemaphoreTake(progLock, portMAX_DELAY);
-  for (int i = 0; i < prog.nDev; i++) if (prog.dev[i].src >= 5 && prog.dev[i].src < 18) dt[prog.dev[i].slot] = v[prog.dev[i].src];
+  for (int i = 0; i < prog.nDev; i++) {
+    uint16_t src = prog.dev[i].src;
+    if (src >= 5 && src < 18) dt[prog.dev[i].slot] = v[src];
+    else if (src >= DEV_LIB_BASE && src < DEV_LIB_BASE + LVM_MAX_LIB) dt[prog.dev[i].slot] = pinrt.answering(src - DEV_LIB_BASE) ? 1 : 0;   // "<library> answering"
+  }
   xSemaphoreGive(progLock);
 }
 
@@ -370,6 +406,24 @@ static void loadStoredForces() {
 }
 
 // ---------- scan task (core 1) ----------
+// A lost library chip is tried again here, once a second, apart from the scan (pinrt_core.h). Its changes also go to USB as
+// "ESPLADDER-IO LOST <library number>" and "ESPLADDER-IO BACK <library number>"; the editor words them for the Console.
+static void pinTask(void*) {
+  uint16_t shown = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(250));
+    xSemaphoreTake(pinLock, portMAX_DELAY);
+    pinrt.retry(millis());
+    xSemaphoreGive(pinLock);
+    while (shown != pinrt.evSeq) {
+      uint16_t behind = (uint16_t)(pinrt.evSeq - shown);
+      if (behind > PIN_EVENTS) shown = (uint16_t)(pinrt.evSeq - PIN_EVENTS);
+      const PinEvt& e = pinrt.ev[shown % PIN_EVENTS];
+      Serial.printf("ESPLADDER-IO %s %d\n", e.kind == PEV_LOST ? "LOST" : "BACK", (int)e.inst);
+      shown++;
+    }
+  }
+}
 static void ladderTask(void*) {
   TickType_t last = xTaskGetTickCount();
   uint32_t lastMs = millis();
@@ -381,8 +435,10 @@ static void ladderTask(void*) {
       lastMs = nowMs;
       if (elapsed > 1000) elapsed = prog.scanMs;  // first scan after a stop
       xSemaphoreTake(progLock, portMAX_DELAY);
+      pinrt.clock(nowMs);
       pinrt.readAll();
       for (int i = 0; i < prog.nIn; i++) {
+        if (!ioHolds(prog.in[i])) continue;
         int v = ioRead(prog.in[i]);
         dt[prog.in[i].slot] = (prog.in[i].invert ? !v : v) ? 1 : 0;
       }
@@ -616,6 +672,8 @@ static void handleState() {
   for (int i = 0; i < np; i++) { if (i) s += ","; s += String(rt.us[i]); }  // last run time of each program, microseconds
   s += "],\"pmax\":[";
   for (int i = 0; i < np; i++) { if (i) s += ","; s += String(rt.usMax[i]); }
+  s += "],\"ev\":[";
+  { int ne = pinrt.evSeq < PIN_EVENTS ? pinrt.evSeq : PIN_EVENTS; for (int k = 0; k < ne; k++) { const PinEvt& e = pinrt.ev[(uint16_t)(pinrt.evSeq - ne + k) % PIN_EVENTS]; if (k) s += ","; s += "[" + String(e.seq) + "," + String(e.inst) + "," + String(e.kind) + "]"; } }
   s += "],\"data\":\"" + bytesToHex((const uint8_t*)dt, (size_t)n * 4) + "\"}";
   sendJson(200, s);
 }
@@ -1416,6 +1474,7 @@ static void statusLed() {}
 void setup() {
   Serial.begin(115200);
   progLock = xSemaphoreCreateMutex();
+  pinLock = xSemaphoreCreateMutex();
   memset(&prog, 0, sizeof(prog));
   LittleFS.begin(true);
   loadStoredForces();  // forces survive a power cycle, so they are in place before the first scan
@@ -1484,6 +1543,7 @@ void setup() {
   lvm_set_clock([]() -> uint32_t { return (uint32_t)micros(); });
   xTaskCreatePinnedToCore(ladderTask, "ladder", 8192, nullptr, 5, nullptr, 1);
   xTaskCreatePinnedToCore(netTask, "net", 8192, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(pinTask, "pins", 4096, nullptr, 1, nullptr, 0);
   core0.init(100);
   esp_register_freertos_idle_hook_for_cpu(core0IdleHook, 0);  // feeds device tag source 13, core 0 load
   Serial.printf("IP %s, board %s\n", ipString().c_str(), BOARD_ID);

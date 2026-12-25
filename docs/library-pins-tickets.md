@@ -220,3 +220,15 @@ Design: docs/library-design.md, section **Pins from a library**. Six tickets, bu
 - Pin numbers 64 to 99 mean nothing now: a tag on one gets the usual "not in the pin list" error.
 - The board and program writer skills got the smallest edits that remove the old text. Ticket 11 rewrites them.
 - The TCA9554 test library was renamed "TCA9554 digital I/O chip" so the word is gone from the repository, except in the message, its test and the docs.
+
+**Ticket 9**
+- Lost chip: a failed start counts as lost at once (nothing to wait for). Three failed transfers in a row (a read or a write) later count as lost. A lost chip is not talked to in the scan at all, so the scan never waits for it. Its inputs go to the off level in the tag (an inverted input reads off too); an input whose tag has Retain keeps its value and the tag is not written by the scan (`holds()`).
+- Retain flag: bit 0 of the flags byte of an input entry (`LVM_IN_RETAIN`, `IN_RETAIN`). Only set for inputs on a library pin. An analog or pulse input on a library pin gets its own bit in ticket 10.
+- Retry: a task on core 0 (`pinTask`) looks every 250 ms and tries each lost chip once a second, with the lock that a program load also takes (`pinLock`), never `progLock`, so a retry cannot hold up a scan. On success the chip is set up from the start and the next flush writes every output again.
+- Events (lost, back) are kept in a ring of 8 in the runtime. The board sends them in `/api/state` (`ev`, [number, library, 1 lost or 2 back]) and as `ESPLADDER-IO LOST n` / `BACK n` on USB. The editor words them in the Console from the library's name ("IO1 is not answering. Check its wiring and address." / "IO1 is back."). The editor only polls the board over WiFi; the USB lines are for the serial monitor.
+- "IO1 answering" device value: source id 64 + the library's number in the project (`DEV_LIB_BASE`). The list of device values is made per project (`deviceSources(project)`). A device tag whose library is gone gets an error.
+- Wiring checks are in `editor/js/libwiring.js`. SPI buses are counted and checked, but the firmware has no SPI bus for libraries yet (no library needs one); it will come with the first library that has SPI roles.
+- A library may have I2C roles on two different pairs of wires up to the chip's number of buses: the firmware starts `Wire` and `Wire1` on demand (one on the C3 and C6).
+- Retain timing is in `retain_core.h`, with its host test. An input tag is written the first time at the first 15 minute window after a download (the board knows nothing of it yet) and later only when it changed. After a power-up the restored values count as saved. A new program makes the board forget what it wrote (the retained entries moved), the timers keep running.
+- Host tests: `pinlost_host.cpp` (two chips on one bus, two buses, lost, back, retain keep, missing at power-up, the longest scan costs no bus time) and `retain_host.cpp`. The wiring errors are tested in `run.js`.
+- Not checked on a board: the real Wire timeout with a pulled wire (the first thing in TODO.md for the Waveshare board).

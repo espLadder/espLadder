@@ -52,7 +52,11 @@ struct LvmForce { uint16_t slot; int32_t value; };
 //   LVM_SRC_BOARD  a GPIO of the board itself, number is the GPIO
 //   LVM_SRC_LIB    a pin a library supplies: index is the library instance, number is the channel
 //   LVM_SRC_DEV    a device value about the board (inputs only, kept in LvmProgram::dev): number is the source id
-// range picks one of a library pin's ranges (analog), flags are for later use.
+// range picks one of a library pin's ranges (analog). flags of an input: bit 0 (LVM_IN_RETAIN) the tag has Retain, so a lost library chip
+// leaves it at its last value instead of off.
+#define LVM_IN_RETAIN 1
+// A device value above the fixed ones: DEV_LIB_BASE + library number is "<library> answering" (1 when its chip does, editor/js/model.js).
+#define DEV_LIB_BASE 64
 enum LvmSource : uint8_t { LVM_SRC_BOARD = 0, LVM_SRC_LIB = 1, LVM_SRC_DEV = 2 };
 struct LvmInput { uint16_t slot; uint8_t source; uint8_t index; uint16_t number; uint8_t mode; uint8_t invert; uint8_t range; uint8_t flags; };
 struct LvmOutput { uint16_t slot; uint8_t source; uint8_t index; uint16_t number; uint8_t mode; uint8_t invert; uint8_t range; uint8_t flags; };

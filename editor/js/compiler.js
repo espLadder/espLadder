@@ -2,10 +2,11 @@
 // Tags are referenced by name (or Name.MEMBER for timers and counters). Slots are assigned by model.js slotMap.
 import { buildMqttMap } from './mqtt.js';
 import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
-import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV } from './package.js';
+import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV, IN_RETAIN } from './package.js';
 import { pinLabel, boardNetworks } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
 import { libraryPins, checkLibraryPins, PIN_MIN } from './libpins.js';
+import { checkWiring } from './libwiring.js';
 const MAX_RETAIN = LIMITS.retain;
 
 // Chip facts for the analog kinds (not board facts: every board with the chip has them).
@@ -57,7 +58,7 @@ export function compileProject(project, board) {
     names.add(t.name);
     if (!TYPES.includes(type)) { err(`Tag "${t.name}" has an unknown type`, 'tags'); return; }
     if (t.kind === 'device') {
-      const s = deviceSource(t.src);
+      const s = deviceSource(t.src, project);
       if (!['BOOL', 'INT', 'REAL'].includes(type)) err(`Device tag "${t.name}" must be BOOL, INT or REAL`, 'tags');
       else if (!s) err(`Device tag "${t.name}" has no source (pick one in the Pin column)`, 'tags');
       else if (s.type !== type) err(`Device tag "${t.name}" must be ${s.type} for the source "${s.name}"`, 'tags');
@@ -94,7 +95,7 @@ export function compileProject(project, board) {
       if (t.kind === 'input' && t.pull && t.pull !== 'none' && !lp.pull.includes(t.pull)) warn(`${lbl} (${t.name}) is on ${lp.inst.name}, which has no internal pull-${t.pull === 'down' ? 'down' : 'up'}: the setting is ignored`, 'tags');
       if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
       usedPins.set(pin, t.name);
-      const e = { bit: slot, source: SRC_LIB, index: lp.instIndex, number: lp.ch, mode: t.kind === 'input' ? (t.pull === 'up' && lp.pull.includes('up') ? 1 : t.pull === 'down' && lp.pull.includes('down') ? 2 : 0) : 0, invert: t.invert ? 1 : 0 };
+      const e = { bit: slot, source: SRC_LIB, index: lp.instIndex, number: lp.ch, mode: t.kind === 'input' ? (t.pull === 'up' && lp.pull.includes('up') ? 1 : t.pull === 'down' && lp.pull.includes('down') ? 2 : 0) : 0, invert: t.invert ? 1 : 0, ...(t.kind === 'input' && t.retain ? { flags: IN_RETAIN } : {}) };
       (t.kind === 'input' ? inputs : outputs).push(e);
       return;
     }
@@ -360,6 +361,7 @@ export function compileProject(project, board) {
 
   const scanMs = Math.min(1000, Math.max(1, project.scanMs | 0 || 10));
   const libs = [], emptyLibPins = [];
+  const sharedRole = new Map();   // pin -> role, for a library pin another library may share
   for (const inst of project.libs || []) {
     const man = getManifest(project, inst.id);
     if (!man) { err(`Library ${inst.name} has no library definition "${inst.id}"`, 'libs'); continue; }
@@ -375,10 +377,13 @@ export function compileProject(project, board) {
         if (r) { err(`${lbl} (${who}) is reserved: ${r.why}`, 'libs'); continue; }
         if (!pinInfo(pin)) { err(`${lbl} (${who}) is not in the pin list for ${board.name}`, 'libs'); continue; }
       }
-      if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${who}"`, 'libs'); continue; }
-      usedPins.set(pin, who);
+      // a wire two libraries share (the same role, not cs) is fine: it is one bus
+      if (usedPins.has(pin) && !(setting.role && setting.role !== 'cs' && sharedRole.get(pin) === setting.role)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${who}"`, 'libs'); continue; }
+      if (!usedPins.has(pin)) usedPins.set(pin, who);
+      if (setting.role && setting.role !== 'cs' && !sharedRole.has(pin)) sharedRole.set(pin, setting.role);
     }
   }
+  if (board && !board.none) for (const m of checkWiring(project, board)) err(m, 'libs');
   if (libs.length > LIMITS.libs) err(`At most ${LIMITS.libs} library instances`, 'libs');
   const retains = [];
   for (const t of project.tags) {
