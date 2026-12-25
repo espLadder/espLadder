@@ -202,3 +202,15 @@ Design: docs/library-design.md, section **Pins from a library**. Six tickets, bu
 - Static RAM on the ESP32-C3: 68,024 bytes before, 84,160 after (+15.8 KB, under the 24 KB limit), so no limit was halved.
 - Added `tools/fwbuild.mjs`: builds the firmware for one board in a temp copy of `firmware/` (the repository stays clean) and prints RAM and flash.
 
+
+**Ticket 7**
+- Built-in expanders (until ticket 8 deletes them) are no longer wired into the firmware: `main.cpp` runs only `PinRuntime`. A program on an expander pin is refused by the parser (source 1 needs `index < nLib`).
+- `PinLib::start()` is not virtual: it is `setup`, then `writeOutputs` (everything off, honouring invert), then `enable`. A library author cannot get the order wrong.
+- Online edits keep library output levels: the runtime saves them before the objects are replaced and writes them back. A removed output stays an output at its off level.
+- A pins library may have no `functions`; the Libraries table shows "N pins" for it, and the instruction lists skip it.
+- Pin numbers 100 to 9999, unique across the board and all libraries. Names follow the board pin name rule and are unique in any case. A board pin wins if a library pin has the same number (the check refuses that anyway).
+- Pin numbers and names are not part of the firmware build key, so changing them never starts a background build (a test compares the generated glue).
+- First pin number is suggested at the first free block from 101. Pins can be renumbered one by one; tags follow a renumber.
+- Board `requires[].pins` is checked like the library page (numbers, names, invert, pull); a board with only `i2c` (no `oled`) is accepted, and fills `sda`/`scl` settings that have those roles.
+- Test fixture `test/fixtures/libs/tca9554.json` is also saved in `.saved-libraries`. The host test runs its real C++ against a fake bus.
+- Not yet done in the browser: Simulate with a tag on a library pin was checked through the compiler tests only. The add form, numbering, renaming and the duplicate refusal were checked in the browser.

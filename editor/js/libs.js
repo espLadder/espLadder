@@ -16,6 +16,12 @@
 //                 choices:[{v:'0',t:'Celsius'},{v:'1',t:'Fahrenheit'}]  // a short pick list, v is what goes in the code
 //               }],ret:'float'|'int'|'bool'|null,
 //               code:"statements, args are in scope by name" | expr:"expression returning ret"}] }
+// A library can also supply PINS that work like the ESP32's own (tags are put on them, the rungs use the tags):
+//   pins:[{count:8, kinds:['input','output'], pull:['up']}]   groups, channels count up from 0 through the groups; pull is left out when the chip has none
+//   scan:'background'   left out for a fast chip, handled in the scan
+//   settings[].role:'sda'|'scl'|'address'|'sck'|'miso'|'mosi'|'cs'   what the setting is wired as, the app never guesses it from the name
+//   A library with pins needs type and new (a C++ class that extends PinLib, firmware/src/pinlib.h) and may have no functions.
+//   The pins get numbers (100 to 9999) and names when the library is added: project.libs[].pins:[{ch, number, name}] (editor/js/libpins.js).
 // Optional: description:"one or two plain sentences" (shown in the Add library list), version:"1.2.0",
 //   changes:[{version:"1.2.0", notes:"what changed, in plain words"}, ...] newest first (shown when the library is updated).
 // Instruction names (function.name): UPPER_CASE, LIBRARY_THING, one meaning per instruction (DHT_TEMP_C and DHT_TEMP_F,
@@ -36,12 +42,15 @@ export function resolveLib(project, el) {
   if (!inst) return { error: `uses library "${el.lib || '?'}" which is not added (Libraries tab)` };
   const man = getManifest(project, inst.id);
   if (!man) return { error: `library "${inst.id}" has no library definition` };
-  const fnIndex = man.functions.findIndex((f) => f.id === el.fn);
+  const fnIndex = (man.functions || []).findIndex((f) => f.id === el.fn);
   if (fnIndex < 0) return { error: `library ${inst.name} has no function "${el.fn}"` };
   return { inst, index: instIndex(project, el.lib), man, fn: man.functions[fnIndex], fnIndex };
 }
 
 export const SETTING_TYPES = ['int', 'bool', 'pin'];
+export const PIN_ROLES = ['sda', 'scl', 'address', 'sck', 'miso', 'mosi', 'cs'];
+export const PIN_KINDS_DIGITAL = ['input', 'output'];
+export const MAX_CHANNELS = 64;   // firmware/src/pinlib.h PINLIB_MAX_CH
 const VER_RE = /^\d+(\.\d+){0,2}$/;
 // Compares two versions like 1.2.0 (missing parts are 0). A missing or odd version counts as the oldest.
 export function cmpVersion(a, b) {
@@ -103,8 +112,32 @@ export function checkManifest(m) {
     if (!SETTING_TYPES.includes(st.type)) bad.push(`${w}: type must be int, bool or pin`);
     if (st.type === 'pin' && st.default !== undefined && st.default !== null && !(Number.isInteger(st.default) && st.default >= 0 && st.default < 64)) bad.push(`${w}: a pin default must be a GPIO number (0 to 63), or left out`);
     if (st.type !== 'pin' && st.default !== undefined && !Number.isFinite(+st.default)) bad.push(`${w}: default must be a number`);
+    if (st.role !== undefined) {
+      if (!PIN_ROLES.includes(st.role)) bad.push(`${w}: role must be one of ${PIN_ROLES.join(', ')}`);
+      else if (st.role === 'address' ? st.type !== 'int' : st.type !== 'pin') bad.push(`${w}: role ${st.role} needs type ${st.role === 'address' ? 'int' : 'pin'}`);
+      else if ((m.settings || []).some((o) => o !== st && o.role === st.role)) bad.push(`${w}: two settings have the role ${st.role}`);
+    }
   }
+  const pinsLib = m.pins !== undefined;
+  if (pinsLib) {
+    if (!Array.isArray(m.pins) || !m.pins.length) bad.push('pins must be a list of groups like {count: 8, kinds: ["input", "output"]}');
+    else {
+      let total = 0;
+      m.pins.forEach((g, i) => {
+        const w = `pins group ${i + 1}`;
+        if (!g || !Number.isInteger(g.count) || g.count < 1 || g.count > MAX_CHANNELS) return bad.push(`${w}: count must be a whole number from 1 to ${MAX_CHANNELS}`);
+        total += g.count;
+        if (!Array.isArray(g.kinds) || !g.kinds.length || g.kinds.some((k) => !PIN_KINDS_DIGITAL.includes(k))) bad.push(`${w}: kinds must list input and/or output`);
+        if (g.pull !== undefined && (!Array.isArray(g.pull) || !g.pull.length || g.pull.some((x) => !['up', 'down'].includes(x)))) bad.push(`${w}: pull is left out or lists up and/or down`);
+      });
+      if (total > MAX_CHANNELS) bad.push(`pins: at most ${MAX_CHANNELS} pins in all (there are ${total})`);
+    }
+    if (m.scan !== undefined && m.scan !== 'background') bad.push('scan is left out or "background"');
+    if (typeof m.new !== 'string' || !m.new.trim()) bad.push('a library with pins needs "new" (a C++ class that extends PinLib)');
+    if (typeof m.type !== 'string' || !m.type.trim()) bad.push('a library with pins needs "type" (the C++ class name)');
+  } else if (m.scan !== undefined) bad.push('scan only belongs in a library with pins');
   if (sn.size > 8) bad.push('at most 8 settings');
+  if (pinsLib && m.functions === undefined) return bad;
   if (!Array.isArray(m.functions) || !m.functions.length) { bad.push('functions is empty'); return bad; }
   const ids = new Set(), names = new Set();
   for (const f of m.functions) {
@@ -149,7 +182,10 @@ export const manName = (man) => String((man && man.name) || '');
 // Hash of what the VM and firmware must agree on: id, settings and the function signatures (not the C++ code).
 export function manifestHash(man) {
   // A pin reaches the C++ as an int, so it hashes as one: marking a setting as a pin does not need a firmware build.
-  const sig = JSON.stringify([man.id, (man.settings || []).map((s) => (s.type === 'pin' ? 'int' : s.type)), man.functions.map((f) => (f.off ? [f.id, (f.args || []).map((a) => a.type), f.ret || null, 'off'] : [f.id, (f.args || []).map((a) => a.type), f.ret || null]))]);
+  // A library with pins also agrees on its roles, its channels and how it is scanned: the glue wires them into the firmware.
+  const base = [man.id, (man.settings || []).map((s) => (s.type === 'pin' ? 'int' : s.type)), (man.functions || []).map((f) => (f.off ? [f.id, (f.args || []).map((a) => a.type), f.ret || null, 'off'] : [f.id, (f.args || []).map((a) => a.type), f.ret || null]))];
+  if (man.pins) base.push((man.settings || []).map((s) => s.role || ''), man.pins.map((g) => g.count), man.scan || '');
+  const sig = JSON.stringify(base);
   return crc32(new TextEncoder().encode(sig));
 }
 

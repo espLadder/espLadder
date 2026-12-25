@@ -16,6 +16,7 @@ import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPort
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { SKILLS } from './skilltext.js';
+import { hasPins, channelCount, libraryPins, pinByNumber, libPinLabel, suggestFirst, fillPins, pickablePins, pinNumberProblem, pinNameProblem, renumberPin } from './libpins.js';
 import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet, libPins, cmpVersion, notesSince, manifestDiff } from './libs.js';
 import { generateGlue } from './libgen.js';
 import { libFilesSummary } from './libfiles.js';
@@ -433,7 +434,7 @@ function editInline(path, field, opts = {}) {
     : (field === 'a' || field === 'b' || isSclOp(field)) && el.t !== 'LIB' ? tagItems().map((x) => ({ ...x, n: true })) // a number is just as likely: list tags only once the typing matches one
     : field === 'pre' || field === 'acc' ? [] : field === 'tag'
     ? project.tags.flatMap((t) => [{ v: t.name, k: (t.type || 'BOOL') + (t.type === 'BOOL' || !t.type ? ' ' + t.kind : '') + (t.pin !== null && t.pin !== '' && t.pin !== undefined ? ` ${pinLabel(board(), t.pin)}` : '') }, ...(BOOL_MEMBERS[t.type] || []).map((m) => ({ v: `${t.name}.${m}`, k: `${t.type.toLowerCase()} bit` }))])
-    : lrr ? lrr.man.functions.map((f) => ({ v: f.name, k: f.label || '' })) : TYPE_LIST.map((v) => ({ v, k: INSTR_NAMES[v] }));
+    : lrr ? (lrr.man.functions || []).map((f) => ({ v: f.name, k: f.label || '' })) : TYPE_LIST.map((v) => ({ v, k: INSTR_NAMES[v] }));
   let items = [], hi = -1, typed = false;
   const drawSug = () => {
     const q = typed ? inp.value.trim().toLowerCase() : '';
@@ -501,7 +502,7 @@ function editInline(path, field, opts = {}) {
     }
     if (save && field === 'tag') return commitTag(path, v);
     if (save && lrr) {
-      const nf = lrr.man.functions.find((x) => x.name === v || x.id.toUpperCase() === v);
+      const nf = (lrr.man.functions || []).find((x) => x.name === v || x.id.toUpperCase() === v);
       if (!nf) return toast(`${lrr.man.name} has no instruction ${v}`);
       if (nf.id === lrr.fn.id) return;
       snap(); setLibFn(el, nf); changed(); return;
@@ -1653,7 +1654,14 @@ async function sendForces(quiet) {
 function setTagPin(tg, v) {
   tg.pin = v === '' || v === null ? null : +v;
   const p = tg.pin === null ? null : board().pins.find((x) => x.pin === tg.pin);
-  if (!p) return;
+  if (!p) {
+    const lp = tg.pin === null ? null : pinByNumber(project, tg.pin);
+    if (lp) {   // a pin a library supplies: its invert and pull come from where the board definition numbered it
+      tg.invert = lp.invert;
+      if (tg.kind === 'input') tg.pull = lp.defPull && lp.pull.includes(lp.defPull) ? lp.defPull : 'none';
+    }
+    return;
+  }
   if (p.invert !== undefined || p.pull !== undefined || p.exp) tg.invert = !!p.invert;
   if (tg.kind === 'input' || tg.kind === 'pulseIn') tg.pull = p.pull || (p.exp ? 'none' : tg.pull);
 }
@@ -1675,7 +1683,13 @@ const pinOpt = (p, cur, u) => {
 function pinOptions(cur, kind, self) {
   const pins = board().pins.filter((p) => (isInKind(kind) ? p.caps !== 'o' : p.caps !== 'i') && !(isPinKind(kind) && p.exp));
   const users = pinUsers(self);
-  return `<option value="">no pin (virtual)</option>` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
+  // The pins libraries supply come after the board's own: the name, or the number when there is none. Only those that can do this kind.
+  const lib = isPinKind(kind) ? [] : pickablePins(project, kind);
+  const has = cur !== null && cur !== '' && cur !== undefined;
+  const known = has && (board().pins.some((p) => p.pin === +cur) || libraryPins(project).some((p) => p.number === +cur));
+  const libOpts = lib.map((p) => `<option value="${p.number}" ${has && +cur === p.number ? 'selected' : ''}>${esc(libPinLabel(p))}${p.name ? ` (${p.number})` : ''} - ${esc(p.inst.name)}${users.get(p.number) ? ' [used by ' + esc(users.get(p.number)) + ']' : ''}</option>`).join('');
+  const gone = has && !known ? `<option value="${+cur}" selected>${+cur} (no longer available)</option>` : '';
+  return `<option value="">no pin (virtual)</option>` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('') + libOpts + gone;
 }
 // The pin picker of a library pin setting: GPIO pins of the board only. A pin the setting holds that is not in the board's list
 // (a board's own library on a reserved pin, or a default from the library) stays listed so the picker shows the truth.
@@ -3702,7 +3716,7 @@ function renderLibs() {
     const up = man && libUpdate(man);
     const upd = up ? ` <button class="mini upmark" data-lact="update" data-i="${i}" title="Version ${esc(up.version)} is ${up.source === 'saved' ? 'saved on this computer' : 'in the shared libraries'}. Click to see what changed.">Update to ${esc(up.version)}</button>` : '';
     return `<tr><td><input data-iname="${i}" value="${esc(l.name)}" style="width:110px"></td><td>${esc(man ? manName(man) : l.id + ' (no library definition)')}${man && man.version ? ` <span class="muted small">${esc(man.version)}</span>` : ''}${need}${upd}</td><td class="small">${nset ? `${nset} setting${nset === 1 ? '' : 's'}` : '<span class="muted">none</span>'}</td>
-      <td class="small">${man ? man.functions.length : 0} functions</td><td class="c"><button class="mini rowmenu" data-lact="rowmenu" data-i="${i}" title="What you can do with this library">⋯</button></td></tr>`;
+      <td class="small">${!man ? '' : hasPins(man) ? `${channelCount(man)} pins` : `${(man.functions || []).length} functions`}</td><td class="c"><button class="mini rowmenu" data-lact="rowmenu" data-i="${i}" title="What you can do with this library">⋯</button></td></tr>`;
   }).join('');
   $('#tab-libs').innerHTML = `
     <div class="card"><h3>Libraries in this project</h3>
@@ -3728,11 +3742,11 @@ const pioEnv = () => board().pioEnv;
 async function addManifest(m, settings, opt = {}) {
   const bad = checkManifest(m);
   if (bad.length) { const e = new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : '')); e.errors = bad; throw e; }
-  m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || [];
-  if (!opt.needBy && m.settings.length) {
+  m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || []; m.functions = m.functions || [];
+  if (!opt.needBy && (m.settings.length || hasPins(m))) {
     const f = await libAddForm(m, newLibInstance(project, m).name);
     if (!f) return null;
-    settings = { ...(settings || {}), ...f.settings }; opt = { ...opt, name: f.name };
+    settings = { ...(settings || {}), ...f.settings }; opt = { ...opt, name: f.name, pins: f.pins };
   }
   addInstance(m, settings, opt);
   keepOnThisComputer(m);
@@ -3751,11 +3765,14 @@ function libAddForm(man, name) {
       return `${lab}<input type="number" id="lfS${i}" data-lf="${esc(st.name)}" value="${esc(st.default ?? 0)}">`;
     };
     const pins = sets.filter((st) => st.type === 'pin').length;
+    const nch = hasPins(man) ? channelCount(man) : 0;
+    const first = nch ? suggestFirst(project, board(), nch) : null;
     m.setAttribute('aria-label', `Add ${manName(man)}`);
     m.innerHTML = `<div class="dlbox" style="max-width:560px;width:92vw"><h3>Add ${esc(manName(man))}</h3>
       <p class="muted small">${pins ? `Pick the pin${pins === 1 ? '' : 's'} it is wired to. ` : ''}These can be changed later on the library page.</p>
       <div class="fg tpform"><label for="lfName">Name</label><input id="lfName" value="${esc(name)}" spellcheck="false" autocomplete="off">
-        ${[...sets.map((st, i) => ({ st, i })).filter((x) => x.st.type === 'pin'), ...sets.map((st, i) => ({ st, i })).filter((x) => x.st.type !== 'pin')].map((x) => field(x.st, x.i)).join('')}</div>
+        ${[...sets.map((st, i) => ({ st, i })).filter((x) => x.st.type === 'pin'), ...sets.map((st, i) => ({ st, i })).filter((x) => x.st.type !== 'pin')].map((x) => field(x.st, x.i)).join('')}
+        ${nch ? `<label for="lfFirst">First pin number</label><input id="lfFirst" type="number" min="100" max="9999" value="${first ?? ''}" title="${nch} pins are numbered from here. Each can be renumbered or named later.">` : ''}</div>
       <p id="lfErr" class="small" style="color:var(--bad)"></p>
       <div class="row"><button class="primary" id="lfOk">Add</button><button id="lfNo">Cancel</button></div></div>`;
     m.classList.remove('hidden');
@@ -3771,7 +3788,13 @@ function libAddForm(man, name) {
         else if (st.type === 'bool') out[st.name] = el.checked ? 1 : 0;
         else out[st.name] = Number.isFinite(+el.value) ? +el.value : 0;
       }
-      finish({ name: nm, settings: out });
+      let pinList;
+      if (nch) {
+        const r = fillPins(project, board(), { pins: [] }, man, $('#lfFirst').value);
+        if (r.error) { $('#lfErr').textContent = r.error; return; }
+        pinList = r.pins;
+      }
+      finish({ name: nm, settings: out, pins: pinList });
     };
     const key = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); finish(null); }
@@ -3836,8 +3859,8 @@ async function offerRequires(b) {
         if (!(await askDialog({ title: `Add ${r.name}?`, text, ok: 'Add it', cancel: 'Leave it out', wide: true }))) { cons('warn', `${r.name} was left out. ${b.name} needs it; add it from Libraries when you want it.`); continue; }
       }
       try {
-        const settings = requiredSettings(r.man, r.req);
-        const m = await addManifest(r.man, settings, { needBy: b.id, quiet: true }); await installLibFiles(m);
+        const settings = requiredSettings(r.man, r.req, b);
+        const m = await addManifest(r.man, settings, { needBy: b.id, quiet: true, pins: r.req.pins }); await installLibFiles(m);
         added.push(r.name);
       } catch (err) { cons('warn', `Library ${r.req.id} (needed by ${b.name}) was not added: ${err.message}`); }
     }
@@ -3891,6 +3914,7 @@ function addInstance(man, settings, opt = {}) {
   if (opt.name) i.name = opt.name;
   if (settings) Object.assign(i.settings, settings);
   if (opt.needBy) i.needBy = opt.needBy;
+  if (hasPins(man)) i.pins = (opt.pins || []).map((p) => ({ ...p }));
   project.libs.push(i);
   changed();
   if (!opt.quiet) libNextSteps(i, man);
@@ -4327,6 +4351,31 @@ async function onLibsClick(e) {
 }
 
 // Rename a library instance and every instruction that uses it. Returns false when nothing changed.
+// A change on the library page's Pins: fill (first number), number, name or delete. Returns the reason in plain words when it is refused.
+function libPinsAction(ix, act, a, b) {
+  const inst = project.libs[ix], man = inst && getManifest(project, inst.id);
+  if (!inst || !man) return 'No such library.';
+  if (act === 'fill') {
+    const r = fillPins(project, board(), inst, man, a);
+    if (r.error) return r.error;
+    snap(); const was = new Map((inst.pins || []).map((p) => [p.ch, p.number]));
+    inst.pins = r.pins;
+    for (const p of r.pins) { const o = was.get(p.ch); if (o !== undefined && o !== p.number) for (const t of project.tags) if (t.kind !== 'memory' && t.kind !== 'device' && t.pin !== null && t.pin !== '' && t.pin !== undefined && +t.pin === o) t.pin = p.number; }
+    changed(); return null;
+  }
+  if (act === 'number') {
+    const why = pinNumberProblem(project, board(), inst, a, b);
+    if (why) return why;
+    snap(); renumberPin(project, board(), inst, a, b); changed(); return null;
+  }
+  if (act === 'name') {
+    const why = pinNameProblem(project, board(), inst, a, b);
+    if (why) return why;
+    snap(); const p = inst.pins.find((x) => x.ch === a); if (p) { if (b) p.name = b; else delete p.name; } changed(); return null;
+  }
+  if (act === 'delete') { snap(); inst.pins = (inst.pins || []).filter((p) => p.ch !== a); changed(); return null; }
+  return null;
+}
 function renameInstance(i, value) {
   const from = project.libs[i].name, to = String(value).trim();
   if (!to || to === from) return false;
@@ -4702,10 +4751,10 @@ function libraryItems() {
   for (const inst of project.libs) {
     if (seen.has(inst.id)) continue; seen.add(inst.id);
     const man = getManifest(project, inst.id);
-    if (!man) continue;
+    if (!man || !(man.functions || []).length) continue;
     const names = project.libs.filter((l) => l.id === inst.id).map((l) => l.name);
     items.push({ label: `${esc(manName(man))} <span class="muted">${esc(names.join(', '))}</span>`,
-      sub: man.functions.map((f) => ({ label: `${esc(f.name)}&nbsp; <span class="muted">${esc(f.label || '')}</span>`, fn: () => insertInstr('LIB', newLibElement(inst, f)), dr: { type: 'LIB', mk: () => newLibElement(inst, f), name: f.name } })) });
+      sub: (man.functions || []).map((f) => ({ label: `${esc(f.name)}&nbsp; <span class="muted">${esc(f.label || '')}</span>`, fn: () => insertInstr('LIB', newLibElement(inst, f)), dr: { type: 'LIB', mk: () => newLibElement(inst, f), name: f.name } })) });
   }
   if (!items.length) items.push({ label: 'No libraries yet. Open Library Manager to add one.', fn: () => goTab('libs') });
   return items;
@@ -5031,7 +5080,7 @@ function openParamDialog(path) {
     const sameInst = lr && !lr.error ? project.libs.filter((l) => l.id === lr.inst.id) : [];
     const head = lr ? (lr.error ? `<h4>LIB <span class="muted">${esc(lr.error)}</span></h4>` : `<h4>${esc(lr.fn.name)} <span class="muted">${esc(lr.fn.label || '')}</span></h4>
       <label class="prow"><span>Device</span><input data-f="lib" data-sug="list" data-sug-list="${esc(JSON.stringify(sameInst.map((l) => ({ v: l.name, k: manName(lr.man) }))))}" value="${esc(el.lib)}" autocomplete="off" spellcheck="false"><small class="perr muted" data-e="lib">which ${esc(manName(lr.man))} to use</small></label><datalist id="dlgLibs">${sameInst.map((l) => `<option value="${esc(l.name)}">`).join('')}</datalist>
-      <label class="prow"><span>Instruction</span><input data-f="fn" data-sug="list" data-sug-list="${esc(JSON.stringify(lr.man.functions.map((f) => ({ v: f.name, k: f.label || '' }))))}" value="${esc(lr.fn.name)}" autocomplete="off" spellcheck="false" style="text-transform:uppercase"></label><datalist id="dlgFns">${lr.man.functions.map((f) => `<option value="${esc(f.name)}">${esc(f.label || '')}</option>`).join('')}</datalist>`)
+      <label class="prow"><span>Instruction</span><input data-f="fn" data-sug="list" data-sug-list="${esc(JSON.stringify((lr.man.functions || []).map((f) => ({ v: f.name, k: f.label || '' }))))}" value="${esc(lr.fn.name)}" autocomplete="off" spellcheck="false" style="text-transform:uppercase"></label><datalist id="dlgFns">${lr.man.functions.map((f) => `<option value="${esc(f.name)}">${esc(f.label || '')}</option>`).join('')}</datalist>`)
       : `<h4>${el.t} <span class="muted">${esc(INSTR_NAMES[el.t])}</span></h4>`;
     d.innerHTML = `${head}
       ${rows}${pre}
@@ -5062,7 +5111,7 @@ function openParamDialog(path) {
       if (f === 'fn') {
         const lr = libInfo();
         const nv = e.target.value.trim().toUpperCase();
-        const nf = lr.man.functions.find((x) => x.name === nv || x.id.toUpperCase() === nv);
+        const nf = (lr.man.functions || []).find((x) => x.name === nv || x.id.toUpperCase() === nv);
         if (!nf) { toast(`${lr.man.name} has no instruction ${nv}`); e.target.value = lr.fn.name; return; }
         setLibFn(el, nf);
         draw();
@@ -5257,7 +5306,7 @@ async function init() {
 
   trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist() });
   trendUI.init();
-  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who) => libPinOptions(cur, who) });
+  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who) => libPinOptions(cur, who), onPins: (ix, act, a, b) => libPinsAction(ix, act, a, b), suggestFirst: (n, inst) => suggestFirst(project, board(), n, inst) });
   $('#propNav').addEventListener('click', (e) => { const b = e.target.closest('button[data-sec]'); if (b) { propSec = b.dataset.sec; propLayout(); } });
   $('#projName').addEventListener('click', renameProject);
   initMenuBar();

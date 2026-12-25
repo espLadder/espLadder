@@ -15,7 +15,9 @@
 //   "expanders": [ { "chip": "tca9554", "address": 32, "pins": [ { "pin": 0, "caps": "o", "name": "RELAY1" } ] } ],
 //   "pio": { "board": "esp32dev", "flags": ["-DARDUINO_USB_CDC_ON_BOOT=0"], "extra": ["board_build.partitions = default_8MB.csv"],
 //            "platform": "espressif32@6.9.0" },
-//   "requires": [ "some_lib", { "id": "some_lib", "version": "1.0.0", "settings": { "address": 32 } } ] }
+//   "requires": [ "some_lib", { "id": "some_lib", "version": "1.0.0", "settings": { "address": 32 },
+//                  "pins": [ { "ch": 0, "number": 101, "name": "RELAY1", "invert": false, "pull": "up" } ] } ] }
+//   "i2c" on its own fills in SDA and SCL of the libraries the board requires; "pins" numbers and names the pins a library supplies (ch counts from 0).
 // Expander pins become ordinary input and output pins. They are numbered 64 + 16 x (expander number) + (pin on the expander),
 // so the first expander's pin 0 is pin 64. The firmware reads and writes them every scan, like a GPIO pin.
 // A requires entry is a library id, or { id, version (a minimum like "1.0.0"), settings (default values for the instance) }.
@@ -188,7 +190,13 @@ export function checkBoard(def) {
         expanders.push({ chip: x.chip, address: x.address, pins: xp });
       });
     }
-  } else if (def.i2c !== undefined && def.i2c !== null) e('"i2c" is set but there are no "expanders"');
+  } else if (def.i2c !== undefined && def.i2c !== null) {
+    // The I2C wires of the board, on their own: they fill in SDA and SCL of the libraries the board asks for (requires).
+    const bus = def.i2c;
+    if (!bus || typeof bus !== 'object' || !isPin(bus.sda) || !isPin(bus.scl) || bus.sda === bus.scl) e('"i2c" must give the "sda" and "scl" pins');
+    else if (usable.has(bus.sda) || usable.has(bus.scl)) e('the "i2c" pins are also in "pins": take them out of "pins"');
+    else i2c = { sda: bus.sda, scl: bus.scl };
+  }
 
   // build settings
   const pio = def.pio;
@@ -233,6 +241,27 @@ function checkRequires(list, e) {
     if (ids.has(o.id)) return e(`requires lists "${o.id}" twice`);
     ids.add(o.id);
     const out = { id: o.id };
+    if (o.pins !== undefined) {   // the numbers and names of the pins the library supplies on this board
+      if (!Array.isArray(o.pins) || !o.pins.length || o.pins.length > 64) e(`requires "${o.id}": "pins" must be a list of pins like { "ch": 0, "number": 101, "name": "RELAY1" }`);
+      else {
+        out.pins = [];
+        const chs = new Set();
+        o.pins.forEach((p, k) => {
+          const at = `requires "${o.id}" pins[${k}]`;
+          if (!p || typeof p !== 'object' || !Number.isInteger(p.ch) || p.ch < 0 || p.ch > 63) return e(`${at}: "ch" is the pin's place on the library, 0 and up`);
+          if (chs.has(p.ch)) return e(`${at}: ch ${p.ch} is listed twice`);
+          chs.add(p.ch);
+          if (!Number.isInteger(p.number) || p.number < 100 || p.number > 9999) return e(`${at}: "number" must be 100 to 9999`);
+          if (p.name !== undefined && (typeof p.name !== 'string' || !PIN_NAME.test(p.name))) return e(`${at}: "name" must be up to 16 letters, digits, _ . or - and start with a letter`);
+          if (p.invert !== undefined && typeof p.invert !== 'boolean') return e(`${at}: "invert" must be true or false`);
+          if (p.pull !== undefined && !['up', 'down'].includes(p.pull)) return e(`${at}: "pull" must be "up" or "down", or left out`);
+          out.pins.push({ ch: p.ch, number: p.number, ...(p.name ? { name: p.name } : {}), ...(p.invert ? { invert: true } : {}), ...(p.pull ? { pull: p.pull } : {}) });
+        });
+        const nums = out.pins.map((p) => p.number), names = out.pins.filter((p) => p.name).map((p) => p.name.toLowerCase());
+        if (new Set(nums).size !== nums.length) e(`requires "${o.id}": two pins have the same number`);
+        if (new Set(names).size !== names.length) e(`requires "${o.id}": two pins have the same name`);
+      }
+    }
     if (o.version !== undefined) {
       if (typeof o.version !== 'string' || !REQ_VERSION.test(o.version)) e(`requires "${o.id}": "version" must be a minimum like 1.0.0`);
       else out.version = o.version;

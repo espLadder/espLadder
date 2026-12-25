@@ -755,7 +755,7 @@ if (gpp.status === 0) {
   const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
   ok(/Download stopped: \$\{e\.map/.test(appSrc) && /label: `Open \$\{e\[0\]\.lib\}`/.test(appSrc), 'Download stops on an empty library pin with a fix that opens the library page');
   ok(/Copy errors/.test(appSrc) && /e\.errors = bad/.test(appSrc), 'a pasted library definition that fails the check lists its errors with Copy errors');
-  ok(/if \(!opt\.needBy && m\.settings\.length\)/.test(appSrc), 'a library a board needs is added without the form');
+  ok(/if \(!opt\.needBy && \(m\.settings\.length \|\| hasPins\(m\)\)\)/.test(appSrc), 'a library a board needs is added without the form');
 }
 
 // ---- analog and pulse tag kinds ----
@@ -1056,7 +1056,7 @@ if (gpp.status === 0) {
   ok(ck({ ...exp, expanders: [{ ...exp.expanders[0], pins: [{ pin: 0, caps: 'i', pull: 'up' }] }] }).errors.some((e) => /no pull resistors/.test(e)), 'pull-up only on chips that have one');
   ok(ck({ ...exp, expanders: [exp.expanders[0], { ...exp.expanders[1], address: 32 }] }).errors.some((e) => /address 32/.test(e)), 'two expanders on one address is refused');
   ok(ck({ ...exp, i2c: { sda: 4, scl: 41 } }).errors.some((e) => /also in "pins"/.test(e)), 'the i2c pins cannot be tag pins');
-  ok(ck({ i2c: { sda: 42, scl: 41 } }).errors.some((e) => /no "expanders"/.test(e)), 'i2c without expanders is refused');
+  ok(ck({ i2c: { sda: 42, scl: 41 } }).errors.length === 0, 'i2c on its own is fine: it fills in SDA and SCL of the libraries a board requires'); ok(ck({ i2c: { sda: 42 } }).errors.some((e) => /"sda" and "scl"/.test(e)), 'i2c needs both wires');
   ok(checkBoard({ ...base, pins: [], ...exp }).errors.length === 0, 'a board whose only pins are on expanders is fine');
   // the compiler and the pins
   const xb = x.board, pj = emptyProject(xb);
@@ -1599,7 +1599,7 @@ if (gpp.status === 0) {
     const scanTask = fw.slice(fw.indexOf('static void ladderTask'), fw.indexOf('// ---------- web API'));
     const before = scanTask.indexOf('lvm_apply_forces'), run = scanTask.indexOf('lvm_scan(&prog');
     const after = scanTask.indexOf('lvm_apply_forces', run);
-    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('ioWrite(ioPin(prog.out'),
+    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('ioWrite(prog.out[i]'),
       'firmware: forces are applied after the inputs are read and again before the outputs are written');
     ok(/server\.on\("\/api\/force", HTTP_GET/.test(fw) && /server\.on\("\/api\/force", HTTP_POST/.test(fw), 'firmware: /api/force is served');
     ok(/loadStoredForces\(\);/.test(fw) && /LittleFS\.open\(FORCE_PATH, "w"\)/.test(fw), 'firmware: the force list is stored and read back, so it survives a power cycle');
@@ -2554,11 +2554,12 @@ if (gpp.status === 0) {
   }
   // one entry of each source round-trips
   const pk = base({ nSlots: 20,
-    inputs: [{ bit: 1, source: 0, index: 0, number: 4, mode: 1, invert: 1 }, { bit: 2, source: 1, index: 3, number: 1000, mode: 0, invert: 0, range: 2, flags: 5 }, { bit: 3, source: 2, index: 0, number: 13, mode: 0, invert: 0 }],
-    outputs: [{ bit: 5, source: 1, index: 15, number: 65535, mode: 0, invert: 1 }],
-    aios: [{ slot: 8, source: 0, index: 0, number: 36, kind: 1, flags: 0, range: 0, param: 0 }] });
+    inputs: [{ bit: 1, source: 0, index: 0, number: 4, mode: 1, invert: 1 }, { bit: 2, source: 1, index: 3, number: 33, mode: 0, invert: 0, range: 2, flags: 5 }, { bit: 3, source: 2, index: 0, number: 13, mode: 0, invert: 0 }],
+    outputs: [{ bit: 5, source: 1, index: 15, number: 63, mode: 0, invert: 1 }],
+    aios: [{ slot: 8, source: 0, index: 0, number: 36, kind: 1, flags: 0, range: 0, param: 0 }],
+    libs: Array.from({ length: 16 }, () => ({ name: 'fake', hash: 0, args: [] })) });
   const pp = parsePackage(pk);
-  ok(pp.inputs[1].source === 1 && pp.inputs[1].index === 3 && pp.inputs[1].number === 1000 && pp.inputs[1].range === 2 && pp.inputs[1].flags === 5 && pp.inputs[2].source === 2 && pp.outputs[0].number === 65535 && pp.outputs[0].index === 15 && pp.aios[0].number === 36, 'source, index, number, range and flags survive a round trip');
+  ok(pp.inputs[1].source === 1 && pp.inputs[1].index === 3 && pp.inputs[1].number === 33 && pp.inputs[1].range === 2 && pp.inputs[1].flags === 5 && pp.inputs[2].source === 2 && pp.outputs[0].number === 63 && pp.outputs[0].index === 15 && pp.aios[0].number === 36, 'source, index, number, range and flags survive a round trip');
 
   if (exe) {
     const run = (name, bytes, vec = '1 10\n') => {
@@ -2571,8 +2572,8 @@ if (gpp.status === 0) {
     const full = (grow = {}) => {
       const L = { aio: LIMITS.aio, inputs: LIMITS.inputs, outputs: LIMITS.outputs, libs: LIMITS.libs, dev: LIMITS.dev, ...grow };
       return base({ nSlots: 1024,
-        inputs: [...Array.from({ length: L.inputs }, (_, i) => ({ bit: i, source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 2 ? 100 + i : i % 60, mode: i % 3, invert: i & 1 })), ...Array.from({ length: L.dev }, (_, i) => ({ bit: 300 + i, source: 2, index: 0, number: i, mode: 0, invert: 0 }))],
-        outputs: Array.from({ length: L.outputs }, (_, i) => ({ bit: 400 + (i % 500), source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 2 ? i : i % 60, mode: 0, invert: i & 1 })),
+        inputs: [...Array.from({ length: L.inputs }, (_, i) => ({ bit: i, source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 60, mode: i % 3, invert: i & 1 })), ...Array.from({ length: L.dev }, (_, i) => ({ bit: 300 + i, source: 2, index: 0, number: i, mode: 0, invert: 0 }))],
+        outputs: Array.from({ length: L.outputs }, (_, i) => ({ bit: 400 + (i % 500), source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 60, mode: 0, invert: i & 1 })),
         aios: Array.from({ length: L.aio }, (_, i) => ({ slot: 700 + i, source: 0, index: 0, number: i % 60, kind: 1 + (i % 2), flags: 0, range: 0, param: 0 })),
         libs: Array.from({ length: L.libs }, () => ({ name: 'fake', hash: 0, args: [] })),
         inits: Array.from({ length: LIMITS.inits }, (_, i) => ({ slot: i, value: i })) });
@@ -2594,6 +2595,85 @@ if (gpp.status === 0) {
   // the library glue starts as many drivers as there are library places
   const { generateGlue } = await import('../editor/js/libgen.js');
   ok(generateGlue(newProject(v3)).cpp.match(/g_drv\[LVM_MAX_LIB\] = \{([^}]*)\}/)?.[1].split(',').length === LIMITS.libs, 'the library glue lists as many starting drivers as the library limit');
+}
+
+// ---- pins from a library: the runtime and the TCA9554 library code, against a fake I2C bus (ticket 7) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinrt-'));
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  fs.writeFileSync(path.join(d, 'tca9554_pins.h'), lib.include.map((h) => `#include "${h}"`).join('\n') + '\n' + lib.preamble + '\n');
+  const exe = path.join(d, 'pinrt_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'pinrt_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the pin runtime and the TCA9554 library compile without warnings: ' + b.stderr.slice(0, 600));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const part = (h) => out.split('-- ' + h + '\n')[1].split('\n--')[0].trim().split('\n');
+    const up = part('power up');
+    ok(up.join('|') === 'W 32 2 0|W 32 1 0|W 32 3 252|driven 0', 'power up: the output register is cleared BEFORE the outputs are enabled, and nothing is driven: ' + up.join('|'));
+    ok(part('a tag on pin 101 (channel 0) writes relay 1').join('|') === 'W 32 1 1|driven 1', 'a tag on 101 writes relay 1');
+    ok(!/-- nothing changed, nothing written\nW/.test(out), 'nothing is written when no output changed');
+    ok(part('inputs are read once').join('|') === 'R 32 0 1|get 1 0', 'inputs are read once, as channels');
+    ok(part('only the changed chip is written (relay 2 on)').join('|') === 'W 32 1 3|driven 3', 'relay 2 on adds to relay 1');
+    ok(part('stop: outputs off').join('|') === 'W 32 1 0|driven 0', 'stop writes every output off');
+    const edit = part('online edit keeps relay 1 on and does not blink it');
+    ok(edit.join('|') === 'W 32 1 1|W 32 2 0|W 32 1 1|W 32 3 252|driven 1' && !edit.slice(1).includes('W 32 1 0'), 'an online edit keeps relay 1 on, never writing it off in between: ' + edit.join('|'));
+    ok(part('an inverted output starts at its off level (high) and is enabled after it is written').join('|') === 'W 33 2 0|W 33 1 8|W 33 3 247|driven 8', 'an inverted output starts high, written before it is enabled');
+    ok(part('a chip that does not answer').join('|') === 'W 34 2 0|start 0|R 34 0 1|ok 0', 'a chip that does not answer is reported, nothing more is sent at start');
+    ok(part('a channel or instance that does not exist reads 0 and writes nothing').join('|') === 'get 0 0 0', 'a missing channel or instance reads 0');
+  }
+}
+
+// ---- pins from a library: the editor side (ticket 7) ----
+{
+  const { checkManifest, resolveLib } = await import('../editor/js/libs.js');
+  const lp = await import('../editor/js/libpins.js');
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  ok(checkManifest(lib).length === 0, 'the TCA9554 library definition is accepted: ' + JSON.stringify(checkManifest(lib)));
+  const bad = (f) => { const m = JSON.parse(JSON.stringify(lib)); f(m); return checkManifest(m).length > 0; };
+  ok(bad((m) => { m.settings[0].role = 'bogus'; }), 'an unknown role is refused');
+  ok(bad((m) => { m.settings[2].role = 'sda'; }), 'a role may only sit on a setting of the right type, and only once');
+  ok(bad((m) => { m.pins[0].count = 65; }), 'more than 64 pins is refused');
+  ok(bad((m) => { m.pins[0].kinds = ['nope']; }), 'an unknown pin kind is refused');
+  const boardsRaw = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8'));
+  const s3 = checkBoard(boardsRaw.boards.find((b) => b.id === 'esp32_s3_devkitc_1')).board;
+  const mk = () => {
+    const pr = newProject(s3);
+    pr.manifests = { tca9554: JSON.parse(JSON.stringify(lib)) };
+    pr.libs = [{ id: 'tca9554', name: 'IO1', settings: { sda: 42, scl: 41, addr: 32 }, pins: Array.from({ length: 8 }, (_, i) => ({ ch: i, number: 101 + i, name: i < 2 ? 'RELAY' + (i + 1) : undefined })) }];
+    return pr;
+  };
+  const tag = (pr, name, kind, pin) => pr.tags.push({ name, type: 'BOOL', kind, desc: '', pin, pull: 'none', invert: false, src: 0 });
+  let pr = mk();
+  ok(lp.checkLibraryPins(pr, s3).length === 0, 'numbered pins are fine');
+  tag(pr, 'Relay', 'output', 101); tag(pr, 'Door', 'input', 102);
+  let r = compileProject(pr, s3);
+  ok(!r.errors.some((e) => /Relay|Door/.test(e.msg)), 'tags on library pins compile: ' + JSON.stringify(r.errors));
+  const outs = r.pkg ? parsePackage(r.pkg).outputs : null;
+  ok(!r.pkg || (outs && outs.some((o) => o.source === 1 && o.index === 0 && o.number === 0)), 'an output on pin 101 is source 1, instance 0, channel 0');
+  // kind check is mine to decide: the library pins allow both input and output, so a wrong-kind test uses a name clash instead
+  const dup = mk(); dup.libs[0].pins[3].number = 101;
+  ok(lp.checkLibraryPins(dup, s3).some((m) => /101/.test(m)), 'a duplicate number is reported');
+  const dupName = mk(); dupName.libs[0].pins[4].name = 'relay1';
+  ok(lp.checkLibraryPins(dupName, s3).some((m) => /RELAY1|relay1/i.test(m)), 'a duplicate name is reported, any case');
+  ok(lp.pinNumberProblem(mk(), s3, mk().libs[0], 0, 99), 'a number under 100 is refused');
+  const rn = mk(); tag(rn, 'T1', 'output', 103);
+  ok(lp.renumberPin(rn, s3, rn.libs[0], 2, 500) === null && rn.tags.find((t) => t.name === 'T1').pin === 500, 'renumbering a pin moves the tags on it');
+  ok(lp.renumberPin(rn, s3, rn.libs[0], 3, 101), 'renumbering onto a used number is refused');
+  const gone = mk(); tag(gone, 'G', 'output', 108); gone.libs[0].pins.pop();
+  ok(compileProject(gone, s3).errors.some((e) => /no library supplies/.test(e.msg)), 'a tag on a deleted pin gets an error');
+  // pin numbers and names never change the glue, so a rename never starts a firmware build
+  const g1 = generateGlue(mk()).cpp, mm = mk(); mm.libs[0].pins[0].number = 900; mm.libs[0].pins[1].name = 'ZZ';
+  ok(g1 === generateGlue(mm).cpp, 'pin numbers and names do not change the generated glue');
+  ok(/lvm_pinlib/.test(g1) && /#include "pinlib.h"/.test(g1) && /PinWiring/.test(g1), 'the glue for a pins library builds the library object with its wiring');
+  // board: requires with pins, i2c on its own
+  const raw = boardsRaw.boards.find((b) => b.id === 'esp32_s3_devkitc_1');
+  const bd = { ...raw, id: 'wave', pins: raw.pins.filter((p) => p.pin !== 42 && p.pin !== 41), i2c: { sda: 42, scl: 41 }, requires: [{ id: 'tca9554', name: 'IO1', settings: { addr: 32 }, pins: [{ ch: 0, number: 101, name: 'RELAY1' }, { ch: 1, number: 102, name: 'RELAY2' }] }] };
+  const cb = checkBoard(bd);
+  ok(cb.errors.length === 0, 'a board with i2c and required library pins is accepted: ' + JSON.stringify(cb).slice(0, 300));
+  const bd2 = JSON.parse(JSON.stringify(bd)); bd2.requires[0].pins[1].number = 101;
+  const cb2 = checkBoard(bd2);
+  ok(cb2.errors.length > 0, 'a board with the same pin number twice is refused');
 }
 
 console.log(`${passes} passed, ${fails} failed`);

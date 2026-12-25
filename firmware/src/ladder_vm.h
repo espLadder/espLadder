@@ -17,6 +17,7 @@
 #define LVM_LIB_ARGS 8
 #define LVM_MAX_DEV 32
 #define LVM_MAX_GPIO 64  // a source 0 entry names a GPIO below this
+#define LVM_MAX_CH 64    // a source 1 entry names a channel below this (pinlib.h PINLIB_MAX_CH)
 #define LVM_MAX_FORCE 64  // forces installed at once (editor/js/force.js MAX_FORCES)
 #define LVM_MAX_RETAIN 256  // retained slots (editor/js/compiler.js MAX_RETAIN)
 #define LVM_MAX_AIO 128  // analog and pulse pins (tag kinds analog in/out, pulse in/out)

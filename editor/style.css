@@ -679,3 +679,5 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .updiff .dl { font: 12px ui-monospace, Consolas, monospace; padding: 1px 6px; white-space: pre-wrap; }
 .updiff .dl.add { background: #e6ffec; color: #116329; }
 .updiff .dl.del { background: #ffebe9; color: #82071e; }
+.lvfirst { display: flex; gap: 8px; align-items: center; margin: 4px 0; } .lvfirst input { width: 80px; }
+.lvpins input { width: 90px; } .lvpins input[data-lvpin="name"] { width: 140px; }

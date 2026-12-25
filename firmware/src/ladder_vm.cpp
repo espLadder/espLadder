@@ -135,21 +135,21 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
       LvmInput& e = t->in[nReal++];
       e.slot = slot; e.source = source; e.index = b[q + 3]; e.number = rd16(b + q + 4);
       e.mode = b[q + 6]; e.invert = b[q + 7]; e.range = b[q + 8]; e.flags = b[q + 9];
-      if (source == LVM_SRC_BOARD && e.number >= LVM_MAX_GPIO) err = LVM_E_IO;
+      if ((source == LVM_SRC_BOARD && e.number >= LVM_MAX_GPIO) || (source == LVM_SRC_LIB && (e.index >= nLib || e.number >= LVM_MAX_CH))) err = LVM_E_IO;
     }
   }
   for (int i = 0; i < nOut; i++, q += 10) {
     LvmOutput& e = t->out[i];
     e.slot = rd16(b + q); e.source = b[q + 2]; e.index = b[q + 3]; e.number = rd16(b + q + 4);
     e.mode = b[q + 6]; e.invert = b[q + 7]; e.range = b[q + 8]; e.flags = b[q + 9];
-    if (e.slot >= LVM_DT_SIZE || e.source > LVM_SRC_LIB || (e.source == LVM_SRC_BOARD && e.number >= LVM_MAX_GPIO)) err = LVM_E_IO;
+    if (e.slot >= LVM_DT_SIZE || e.source > LVM_SRC_LIB || (e.source == LVM_SRC_BOARD && e.number >= LVM_MAX_GPIO) || (e.source == LVM_SRC_LIB && (e.index >= nLib || e.number >= LVM_MAX_CH))) err = LVM_E_IO;
   }
   for (int i = 0; i < nAio; i++, q += 14) {
     LvmAio& a = t->aio[i];
     a.slot = rd16(b + q); a.source = b[q + 2]; a.index = b[q + 3]; a.number = rd16(b + q + 4);
     a.kind = b[q + 6]; a.flags = b[q + 7]; a.range = b[q + 8]; a.pad = 0; a.param = rd32(b + q + 10);
     int size = a.kind == LVM_AIO_PIN ? 3 : a.kind == LVM_AIO_POUT ? 2 : 1;
-    if (a.kind < LVM_AIO_AIN || a.kind > LVM_AIO_POUT || a.source > LVM_SRC_LIB || (a.source == LVM_SRC_BOARD && a.number >= LVM_MAX_GPIO) || a.slot + size > LVM_DT_SIZE) err = LVM_E_IO;
+    if (a.kind < LVM_AIO_AIN || a.kind > LVM_AIO_POUT || a.source > LVM_SRC_LIB || (a.source == LVM_SRC_BOARD && a.number >= LVM_MAX_GPIO) || (a.source == LVM_SRC_LIB && (a.index >= nLib || a.number >= LVM_MAX_CH)) || a.slot + size > LVM_DT_SIZE) err = LVM_E_IO;
   }
   for (int i = 0; i < nInit; i++, q += 6) {
     t->init[i].slot = rd16(b + q); t->init[i].value = (int32_t)rd32(b + q + 2);

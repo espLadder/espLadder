@@ -5,6 +5,7 @@ import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, 
 import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV } from './package.js';
 import { pinLabel, EXP_PIN_BASE, boardNetworks } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
+import { libraryPins, checkLibraryPins, PIN_MIN } from './libpins.js';
 const MAX_RETAIN = LIMITS.retain;
 
 // Chip facts for the analog kinds (not board facts: every board with the chip has them).
@@ -44,6 +45,10 @@ export function compileProject(project, board) {
   const usedPins = new Map();
   const pinInfo = (p) => board?.pins.find((x) => x.pin === p);
   const reservedInfo = (p) => board?.reserved.find((x) => x.pin === p);
+  // Pins that libraries supply, by their number. A pin of the board itself wins when a number is in both.
+  const libPinMap = new Map(libraryPins(project).map((p) => [p.number, p]));
+  const libPinOf = (pin) => (pinInfo(pin) ? null : libPinMap.get(pin) || null);
+  for (const m of checkLibraryPins(project, board)) err(m, 'libs');
   project.tags.forEach((t, i) => {
     const slot = sm.baseOfIndex[i];
     const type = t.type || 'BOOL';
@@ -81,6 +86,19 @@ export function compileProject(project, board) {
     }
     if (!hasPin) return; // virtual input/output, no hardware
     const pin = +t.pin;
+    const lp = libPinOf(pin);
+    if (lp) {   // a pin a library supplies
+      const lbl = lp.name || String(lp.number);
+      if (t.kind === 'output' && !lp.kinds.includes('output')) { err(`${lbl} (${t.name}) is input only`, 'tags'); return; }
+      if (t.kind === 'input' && !lp.kinds.includes('input')) { err(`${lbl} (${t.name}) is output only`, 'tags'); return; }
+      if (t.kind === 'input' && t.pull && t.pull !== 'none' && !lp.pull.includes(t.pull)) warn(`${lbl} (${t.name}) is on ${lp.inst.name}, which has no internal pull-${t.pull === 'down' ? 'down' : 'up'}: the setting is ignored`, 'tags');
+      if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
+      usedPins.set(pin, t.name);
+      const e = { bit: slot, source: SRC_LIB, index: lp.instIndex, number: lp.ch, mode: t.kind === 'input' ? (t.pull === 'up' && lp.pull.includes('up') ? 1 : t.pull === 'down' && lp.pull.includes('down') ? 2 : 0) : 0, invert: t.invert ? 1 : 0 };
+      (t.kind === 'input' ? inputs : outputs).push(e);
+      return;
+    }
+    if (pin >= PIN_MIN && !pinInfo(pin)) { err(`${t.name} is on pin ${pin}, which no library supplies any more. Pick another pin.`, 'tags'); return; }
     const lbl = pinLabel(board, pin);
     if (board && !board.none) {
       const r = reservedInfo(pin);
@@ -116,6 +134,8 @@ export function compileProject(project, board) {
     const hasPin = t.pin !== null && t.pin !== undefined && t.pin !== '';
     if (!hasPin) { if (isInKind(k)) warn(`Tag "${t.name}" (${lbl0}) has no pin, it stays 0`, 'tags'); return; }
     const pin = +t.pin, lbl = pinLabel(board, pin);
+    if (libPinOf(pin)) { err(`${libPinOf(pin).name || pin} (${t.name}) is a library pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
+    if (pin >= PIN_MIN && !pinInfo(pin)) { err(`${t.name} is on pin ${pin}, which no library supplies any more. Pick another pin.`, 'tags'); return; }
     if (pin >= EXP_PIN_BASE) { err(`${lbl} (${t.name}) is an expander pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
     if (board && !board.none) {
       const r = reservedInfo(pin);

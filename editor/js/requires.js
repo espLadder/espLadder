@@ -47,9 +47,14 @@ export function planRequires(unmet, reg, saved = []) {
   return { add, missing };
 }
 
-// Default settings for a new instance: only keys the manifest declares, numbers only.
-export function requiredSettings(man, req) {
+// Default settings for a new instance: only keys the manifest declares, numbers only. The board's own I2C wires ("i2c") fill in
+// the settings whose role is sda or scl, unless the entry gives them itself.
+export function requiredSettings(man, req, board) {
   const out = {};
+  if (board && board.i2c) for (const s of man.settings || []) {
+    if (s.role === 'sda') out[s.name] = board.i2c.sda;
+    if (s.role === 'scl') out[s.name] = board.i2c.scl;
+  }
   const declared = new Set((man.settings || []).map((s) => s.name));
   for (const [k, v] of Object.entries(req.settings || {})) if (declared.has(k) && typeof v === 'number') out[k] = v;
   return out;

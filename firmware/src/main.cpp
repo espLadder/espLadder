@@ -13,11 +13,9 @@
 #if BOARD_NET_ETH
 #include <ETH.h>
 #endif
-#if BOARD_EXP_COUNT
 #include <Wire.h>
-#endif
-#include "expander_core.h"
 #include "ladder_vm.h"
+#include "pinrt_core.h"
 #include "ioext.h"
 #include "mqtt.h"
 #include "trend_core.h"
@@ -131,12 +129,12 @@ static String bytesToHex(const uint8_t* b, size_t n) {
 }
 
 // ---------- I/O ----------
-// A pin below 64 is a GPIO. From 64 up it is a pin on one of the board's I2C expanders (board definition "expanders",
-// see expander_core.h): those are read once before a scan and written once after it, not one pin at a time.
-#if BOARD_EXP_COUNT
-struct WireBus {
-  bool write(uint8_t addr, const uint8_t* buf, uint8_t n) { Wire.beginTransmission(addr); Wire.write(buf, n); return Wire.endTransmission() == 0; }
-  bool read(uint8_t addr, int reg, uint8_t* buf, uint8_t n) {
+// A pin entry of the program is a GPIO of the board (source 0) or a pin a library supplies (source 1), see ladder_vm.h.
+// Library pins are read once before a scan and written once after it, a chip at a time (pinrt_core.h), not one pin at a time.
+// espLadder owns the I2C bus and hands it to the libraries: they never start Wire themselves.
+struct WireBus : PinBus {
+  bool write(uint8_t addr, const uint8_t* buf, uint8_t n) override { Wire.beginTransmission(addr); Wire.write(buf, n); return Wire.endTransmission() == 0; }
+  bool read(uint8_t addr, int reg, uint8_t* buf, uint8_t n) override {
     if (reg >= 0) { Wire.beginTransmission(addr); Wire.write((uint8_t)reg); if (Wire.endTransmission(false) != 0) return false; }
     if (Wire.requestFrom((int)addr, (int)n) != n) return false;
     for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
@@ -144,64 +142,48 @@ struct WireBus {
   }
 };
 static WireBus wireBus;
-static Expanders<WireBus> exps;
-static const ExpDef EXP_DEFS[] = BOARD_EXPANDERS;
-static void expSetup() {
-  Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
-  Wire.setClock(400000);
-  exps.setup(EXP_DEFS, BOARD_EXP_COUNT);
+static int busSda = -1, busScl = -1;
+static PinBus* busFor(const PinWiring& w) {  // the bus a library is wired to, started when first asked for
+  if (w.sda < 0 || w.scl < 0) return nullptr;
+  if (w.sda != busSda || w.scl != busScl) {
+    if (busSda >= 0) Wire.end();
+    Wire.begin(w.sda, w.scl);
+    Wire.setClock(400000);
+    Wire.setTimeOut(10);
+    busSda = w.sda; busScl = w.scl;
+  }
+  return &wireBus;
 }
-#endif
-// A pin entry of the program (ladder_vm.h): source 0 is a GPIO. Source 1 is, until the built-in expanders are removed, a
-// pin on expander `index`; it is numbered here the way expander_core.h numbers its pins.
-static inline int ioPin(uint8_t source, uint8_t index, uint16_t number) { return source == LVM_SRC_LIB ? EXP_PIN_BASE + 16 * index + number : number; }
-static void ioMode(int pin, int mode) {  // mode: 0 input, 1 input pull-up, 2 input pull-down, 3 output
-#if BOARD_EXP_COUNT
-  if (expIsPin(pin)) { exps.mode(pin, mode != 3, mode == 1); return; }
-#endif
-  if (expIsPin(pin)) return;
-  pinMode(pin, mode == 3 ? OUTPUT : mode == 1 ? INPUT_PULLUP : mode == 2 ? INPUT_PULLDOWN : INPUT);
+static PinRuntime pinrt;
+static void pinsBind() {  // after the libraries of the program are attached
+  for (int i = 0; i < prog.nLib; i++) {
+    PinWiring w;
+    PinLib* pl = lvm_pinlib(i, &w);
+    pinrt.bind(i, pl, pl ? busFor(w) : nullptr);
+  }
 }
-static inline int ioRead(int pin) {
-#if BOARD_EXP_COUNT
-  if (expIsPin(pin)) return exps.get(pin) ? 1 : 0;
-#endif
-  return expIsPin(pin) ? 0 : digitalRead(pin);
+static inline int ioRead(const LvmInput& e) { return e.source == LVM_SRC_LIB ? (pinrt.get(e.index, e.number) ? 1 : 0) : digitalRead(e.number); }
+static inline void ioWrite(const LvmOutput& e, int v) {
+  if (e.source == LVM_SRC_LIB) pinrt.put(e.index, e.number, v != 0);
+  else digitalWrite(e.number, v ? HIGH : LOW);
 }
-static inline void ioWrite(int pin, int v) {
-#if BOARD_EXP_COUNT
-  if (expIsPin(pin)) { exps.set(pin, v != 0); return; }
-#endif
-  if (!expIsPin(pin)) digitalWrite(pin, v ? HIGH : LOW);
-}
-static inline void ioReadExpanders() {
-#if BOARD_EXP_COUNT
-  exps.read(wireBus);
-#endif
-}
-static inline void ioFlushExpanders() {
-#if BOARD_EXP_COUNT
-  exps.flush(wireBus);
-#endif
-}
-static void ioModes() {  // the program's pins, then the expanders get their directions
-#if BOARD_EXP_COUNT
-  exps.reset();
-#endif
-  for (int i = 0; i < prog.nIn; i++) ioMode(ioPin(prog.in[i].source, prog.in[i].index, prog.in[i].number), prog.in[i].mode == 1 ? 1 : prog.in[i].mode == 2 ? 2 : 0);
-  for (int i = 0; i < prog.nOut; i++) ioMode(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), 3);
+static void ioModes(bool keepOutputs) {  // the program's pins: GPIO modes now, library pins when they are started
+  for (int i = 0; i < prog.nIn; i++) if (prog.in[i].source == LVM_SRC_BOARD) {
+    int m = prog.in[i].mode;
+    pinMode(prog.in[i].number, m == 1 ? INPUT_PULLUP : m == 2 ? INPUT_PULLDOWN : INPUT);
+  }
+  for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) pinMode(prog.out[i].number, OUTPUT);
+  pinrt.configure(&prog, keepOutputs);
 }
 static void outputsOff() {
-  for (int i = 0; i < prog.nOut; i++) ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), prog.out[i].invert ? 1 : 0);
-  ioFlushExpanders();
+  for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
+  pinrt.outputsOff(&prog);
   aio_off(&prog);
 }
 static void applyIo() {
-  ioModes();
-#if BOARD_EXP_COUNT
-  for (int i = 0; i < prog.nOut; i++) ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), prog.out[i].invert ? 1 : 0);
-  exps.begin(wireBus);
-#endif
+  ioModes(false);
+  for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
+  pinrt.startAll();  // each chip: outputs off first, then enabled
   outputsOff();
 }
 
@@ -218,28 +200,28 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   int oldSlots = progValid ? prog.nSlots : 0;
   bool bumpless = keep && progValid;
   if (progValid) {
-    if (bumpless) {  // outputs the new program no longer drives go off, the others keep their state
-      for (int i = 0; i < prog.nOut; i++) {
+    if (bumpless) {  // GPIO outputs the new program no longer drives go off, the others keep their state
+      for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) {
         bool still = false;
-        for (int j = 0; j < np.nOut; j++) if (np.out[j].source == prog.out[i].source && np.out[j].index == prog.out[i].index && np.out[j].number == prog.out[i].number) still = true;
-        if (!still) ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), prog.out[i].invert ? 1 : 0);
+        for (int j = 0; j < np.nOut; j++) if (np.out[j].source == LVM_SRC_BOARD && np.out[j].number == prog.out[i].number) still = true;
+        if (!still) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
       }
-      ioFlushExpanders();
     } else outputsOff();
+    pinrt.save(&prog);  // library pins: what an online edit must not lose (the same rule, in pinrt.configure)
     aio_end();  // analog and pulse pins of the old program: interrupts and PWM released
     lvm_free(&prog); progValid = false;
   }
+  pinrt.unbindAll();  // the library objects are made again below
   int le = lvm_libs_attach(&np);  // creates the library objects, refuses a library this firmware lacks or that differs
   if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGive(progLock); return le; }
   prog = np;
   free(npp);  // the code buffer now belongs to `prog`
   progValid = true;
+  pinsBind();
   if (bumpless) {
     lvm_keep(&prog, dt, &rt, oldSlots);  // online edit: values, timers and start-once flag survive
-    ioModes();  // no write, the next scan sets them
-#if BOARD_EXP_COUNT
-    exps.begin(wireBus);
-#endif
+    ioModes(true);  // GPIO: no write, the next scan sets them. Library chips are set up again with the levels they had
+    pinrt.startAll();
   } else {
     lvm_reset(&prog, dt, &rt);  // a normal download clears the data table and applies initial values
     if (!persist) loadRetain();  // boot from LittleFS: restore saved values over the inits
@@ -399,9 +381,9 @@ static void ladderTask(void*) {
       lastMs = nowMs;
       if (elapsed > 1000) elapsed = prog.scanMs;  // first scan after a stop
       xSemaphoreTake(progLock, portMAX_DELAY);
-      ioReadExpanders();
+      pinrt.readAll();
       for (int i = 0; i < prog.nIn; i++) {
-        int v = ioRead(ioPin(prog.in[i].source, prog.in[i].index, prog.in[i].number));
+        int v = ioRead(prog.in[i]);
         dt[prog.in[i].slot] = (prog.in[i].invert ? !v : v) ? 1 : 0;
       }
       aio_read(&prog, dt);
@@ -410,9 +392,9 @@ static void ladderTask(void*) {
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced outputs reach the pins
       for (int i = 0; i < prog.nOut; i++) {
         int v = dt[prog.out[i].slot] ? 1 : 0;
-        ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), (prog.out[i].invert ? !v : v) ? 1 : 0);
+        ioWrite(prog.out[i], (prog.out[i].invert ? !v : v) ? 1 : 0);
       }
-      ioFlushExpanders();
+      pinrt.flush();
       aio_write(&prog, dt);
       trend.sample(dt, micros());
       uint32_t us = micros() - t0;
@@ -1433,9 +1415,6 @@ static void statusLed() {}
 
 void setup() {
   Serial.begin(115200);
-#if BOARD_EXP_COUNT
-  expSetup();  // before the stored program loads: its pins may be on the expanders
-#endif
   progLock = xSemaphoreCreateMutex();
   memset(&prog, 0, sizeof(prog));
   LittleFS.begin(true);

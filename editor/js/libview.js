@@ -3,8 +3,9 @@
 // ask your AI what a library does, and have it write the manifest with the espladder-library-manifest skill.)
 import { manName } from './libs.js';
 import { folderList } from './libfiles.js';
+import { hasPins, channelCount } from './libpins.js';
 
-export function createLibView({ $, esc, getProject, getManifest, onSetting, onRename, getLibDir, pinOptions }) {
+export function createLibView({ $, esc, getProject, getManifest, onSetting, onRename, getLibDir, pinOptions, onPins, suggestFirst }) {
   let ix = -1;
   const instance = () => (getProject().libs || [])[ix] || null;
 
@@ -30,6 +31,21 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
       <div class="muted small">Folder${folderList(man.files).length === 1 ? '' : 's'}: ${folderList(man.files).map((f) => `<code>${esc(f)}</code>`).join(', ')}</div>`;
   }
 
+  // The pins a library supplies: a first number fills the list, then each pin can be renumbered, named or deleted.
+  function pinsCard(inst, man) {
+    const pins = [...(inst.pins || [])].sort((a, b) => a.ch - b.ch);
+    const n = channelCount(man);
+    const first = pins.length ? Math.min(...pins.map((p) => p.number)) : (suggestFirst ? suggestFirst(n, inst) : 101);
+    const rows = pins.map((p) => `<tr><td class="muted small">${p.ch + 1}</td>
+      <td><input data-lvpin="number" data-ch="${p.ch}" type="number" min="100" max="9999" value="${esc(p.number)}" aria-label="Number of pin ${p.ch + 1}"></td>
+      <td><input data-lvpin="name" data-ch="${p.ch}" value="${esc(p.name || '')}" maxlength="16" spellcheck="false" autocomplete="off" aria-label="Name of pin ${p.ch + 1}"></td>
+      <td><button class="mini" data-lvpin="delete" data-ch="${p.ch}" title="Delete this pin. A tag that uses it gets an error.">Delete</button></td></tr>`).join('');
+    return `<h4>Pins</h4>
+      <div class="lvfirst"><label for="lvFirst">First pin number</label> <input id="lvFirst" type="number" min="100" max="9999" value="${esc(first ?? '')}"> <button class="mini" data-lvpin="fill">${pins.length ? 'Renumber' : 'Number the pins'}</button> <span class="muted small">${n} pin${n === 1 ? '' : 's'}</span></div>
+      <div id="lvpinerr" class="small" style="color:var(--bad)"></div>
+      ${pins.length ? `<table class="lvset lvpins"><tr class="muted small"><td>Pin</td><td>Number</td><td>Name</td><td></td></tr>${rows}</table>` : ''}`;
+  }
+
   function page(inst, man) {
     // Pins first, with the tag pin picker; an empty pin says so (Download stops until it is set).
     const ordered = [...(man.settings || []).filter((s) => s.type === 'pin'), ...(man.settings || []).filter((s) => s.type !== 'pin')];
@@ -47,8 +63,9 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
       <div class="muted small">${esc(manName(man) || man.id)}${man.type ? ' &middot; class <code>' + esc(man.type) + '</code>' : ''}</div>
       ${(man.deps || []).length ? `<div class="small">Package: ${man.deps.map((d) => `<code>${esc(d)}</code>`).join(', ')}</div>` : ''}
       ${settings ? `<h4>Settings</h4><table class="lvset">${settings}</table>` : ''}
-      <h4>Instructions</h4>
-      <div class="lvfns">${(man.functions || []).map(fnCard).join('') || '<span class="muted small">none</span>'}</div>
+      ${hasPins(man) ? pinsCard(inst, man) : ''}
+      ${(man.functions || []).length || !hasPins(man) ? `<h4>Instructions</h4>
+      <div class="lvfns">${(man.functions || []).map(fnCard).join('') || '<span class="muted small">none</span>'}</div>` : ''}
       ${filesCard(man)}</div>`;
   }
 
@@ -63,7 +80,19 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
   }
 
   const host = $('#tab-libview');
+  const pinErr = (t) => { const el = $('#tab-libview')?.querySelector('#lvpinerr'); if (el) el.textContent = t || ''; };
+  if (host) host.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-lvpin]');
+    if (!b || !onPins) return;
+    const err = b.dataset.lvpin === 'fill' ? onPins(ix, 'fill', $('#lvFirst')?.value) : b.dataset.lvpin === 'delete' ? onPins(ix, 'delete', +b.dataset.ch) : null;
+    if (err) pinErr(err);
+  });
   if (host) host.addEventListener('change', (e) => {
+    if (e.target.dataset.lvpin && onPins && (e.target.dataset.lvpin === 'number' || e.target.dataset.lvpin === 'name')) {
+      const err = onPins(ix, e.target.dataset.lvpin, +e.target.dataset.ch, e.target.value.trim());
+      if (err) { pinErr(err); render(ix); pinErr(err); }
+      return;
+    }
     if (e.target.dataset.lvname !== undefined && onRename) { if (!onRename(ix, e.target.value)) e.target.value = instance()?.name || ''; return; }
     if (e.target.dataset.lvset === undefined || !onSetting) return;
     const ty = e.target.dataset.lvtype;
