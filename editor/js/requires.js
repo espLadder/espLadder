@@ -56,6 +56,10 @@ export function requiredSettings(man, req, board) {
     if (s.role === 'scl') out[s.name] = board.i2c.scl;
   }
   const declared = new Set((man.settings || []).map((s) => s.name));
-  for (const [k, v] of Object.entries(req.settings || {})) if (declared.has(k) && typeof v === 'number') out[k] = v;
+  for (const [k, v] of Object.entries(req.settings || {})) {
+    if (typeof v !== 'number') continue;
+    if (declared.has(k)) out[k] = v;
+    else for (const s of man.settings || []) if (s.role === k) out[s.name] = v;   // a role name (address) works for any library that has that role
+  }
   return out;
 }

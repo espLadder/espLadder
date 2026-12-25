@@ -2700,6 +2700,26 @@ if (gpp.status === 0) {
   ok(lp.pickablePins(mk(), 'analogIn').length === 4 && lp.pickablePins(mk(), 'pulseOut').length === 16 && lp.pickablePins(mk(), 'input').length === 8 && lp.pickablePins(mk(), 'analogOut').length === 0, 'the pin picker offers each tag kind only the pins that can do it');
 }
 
+// ---- the Waveshare ESP32-S3-POE-ETH-8DI-8RO board, written by an AI from the board skill (ticket 11) ----
+{
+  const { requiredSettings } = await import('../editor/js/requires.js');
+  const def = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'));
+  const ck = checkBoard(def);
+  ok(ck.errors.length === 0, 'the Waveshare board definition is accepted: ' + ck.errors.join('; '));
+  const wb = ck.board;
+  const req = wb.requires[0];
+  ok(req.id === 'tca9554' && req.pins.length === 8 && req.pins.every((p, i) => p.ch === i && p.number === 101 + i && p.name === 'RELAY' + (i + 1)), 'its relays are tca9554 pins 101 to 108 named RELAY1 to RELAY8');
+  const man = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  const st = requiredSettings(man, req, wb);
+  ok(st.sda === 42 && st.scl === 41 && st.addr === 32, 'the chip is wired to SDA 42, SCL 41 and address 32 from the board');
+  const pr = newProject(wb);
+  pr.manifests = { tca9554: man };
+  pr.libs = [{ id: 'tca9554', name: 'IO1', needBy: wb.id, settings: st, pins: req.pins.map((p) => ({ ch: p.ch, number: p.number, name: p.name })) }];
+  pr.tags.push({ name: 'Relay1', type: 'BOOL', kind: 'output', desc: '', pin: 101, pull: 'none', invert: false });
+  const cr = compileProject(pr, wb);
+  ok(cr.ok, 'a program with a tag on RELAY1 compiles for the Waveshare board: ' + JSON.stringify(cr.errors));
+}
+
 // ---- shared wires and wiring errors (ticket 9) ----
 {
   const { checkWiring, i2cBuses, spiBuses } = await import('../editor/js/libwiring.js');

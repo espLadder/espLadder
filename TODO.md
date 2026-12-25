@@ -1,10 +1,19 @@
 # TODO - espLadder
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 ## In Progress
 <!-- Claude manages this section -->
 
 ## Up Next
+- **Libraries tickets 6 to 11 on the real Waveshare ESP32-S3-POE-ETH-8DI-8RO** (PR 11, firmware not flashed by Claude). Nothing below has run on a board. In order:
+  1. Blank board on USB. Paste `test/fixtures/waveshare_s3_poe_8di_8ro.json` in Add board (it adds `tca9554` with RELAY1 to RELAY8 on 101 to 108). Download. Make a BOOL output tag on RELAY1, Download again, toggle it: the relay clicks. **Power the board off and on: no relay may move at power-up.** (This is the bug the old built-in code had; `tca9554` writes the outputs off before it enables them.)
+  2. Inputs: tags on DI1 to DI8, check each follows its opto input. The board definition's `invert` and `pull` for them came from a community ESPHome config, not from Waveshare: check them. Also check the relays are not inverted.
+  3. Ethernet (W5500 on 16, 15, 14, 13, 12): the board gets an address and the editor finds it. The reset pin was not in any source: leave it out first, add it if the chip is not found.
+  4. Pull an I2C wire while running: the Console says the chip is not answering, the scan time stays the same, the relays hold what the chip holds, a tag with Retain keeps its value. Plug it back: "is back" and the outputs are written again. Also add the device tag "IO1 answering".
+  5. Retain on an input tag: change it, wait 15 minutes (or power cycle after the change) and see it restored; check the flash is not written more often.
+  6. Analog: add the `ads1115` and `pca9685` libraries from `test/fixtures/libs/` on the free I2C wires (they are written from the data sheets and only tested against fakes), check the unit beside the value, a range change with a plain Download, and that the scan time does not grow with the ADS1115 (it runs in the background).
+  7. Look at the real I2C timeout (Wire default) with the wire pulled: how long one failed transfer takes in the scan before the chip counts as lost (3 failures).
+- SPI libraries: the editor checks SPI wiring, but the firmware has no SPI bus for libraries yet. It comes with the first library that needs one.
 - Libraries Tickets 4 and 5: on the Mac, add a library with a pin (the form), let the background build finish (the Console says so), then Download: the firmware step should only upload. The successful background build was only covered by a unit test with a fake process: PlatformIO's registry is blocked in the cloud session, so the real background build there failed (which did test the failure line and Show the log). Check it stays out of the way while you work (it runs under nice).
 - Libraries Ticket 3 (firmware 0.4.0): try analog in/out and pulse in/out tags on a real board (DAC on ESP32 25/26, PWM elsewhere, pulse in counting with FREQ/WIDTH, pulse out with FREQ changed while running). Only compiled for four test definitions on core 3 and covered by host tests of the pulse/scaling math; the core 2 ledc branch is not compiled here. The firmware no longer drives an OLED: boards with a screen need it as a library (docs/later/oled-library.md).
 - Owner: add the old built-in boards (now test/fixtures/boards.json, in the new format) to the GitHub registry by hand. espLadder has none built in any more.

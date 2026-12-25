@@ -32,6 +32,9 @@ cp firmware/glue-example/lib_glue.* firmware/src/
 (on Windows: `copy firmware\glue-example\lib_glue.* firmware\src\`). If your program uses library instructions, press **Download** in the editor once
 instead, which writes the glue that matches your libraries.
 
+## Chips that add pins
+The board's own pins are built in. Every add-on chip (relay or input expander, analog input, PWM) is a **library** that gives the program numbered pins, 100 and up, with optional names such as `RELAY1`. Tags use them like any other pin; a pin with several ranges (0 to 10 V, 4 to 20 mA) has a Range in Tag properties. A board definition can list the libraries it needs with their pins, so a board with relays works after you pick it. Write a library with the library definition skill (Help > skills).
+
 ## First time on a board
 espLadder has no boards built in: each board is a board definition (pins, network, status LED, battery sense, I2C wires,
 build settings). Write one with the board definition skill or take one from the shared boards.

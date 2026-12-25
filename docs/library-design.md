@@ -88,7 +88,7 @@ A library can supply pins. After setup they work like the ESP32's own: pick one 
 ### What goes
 - The five built-in chips (`expander_core.h`) and the board definition's `expanders` field. No conversion.
 
-### Known limits in the code today
+### Known limits in the code today (all removed by tickets 6 to 9; kept as the reason for them)
 - A program package stores a pin in one byte, and the number's range says what it is: 64 and up an expander, 200 and up a device tag. The new package version drops that. Every entry says its **source** (board pin, library or device) and then its number within that source, so no range has a hidden meaning in the package or the code. `EXP_BASE`, `DEV_BASE` and `LVM_DEV_BASE` go.
 - Per program today: 8 libraries, 16 analog and pulse tags, 64 digital inputs, 64 digital outputs. Far too few now; the new limits are in ticket 6.
 - Retained values are written to flash. Inputs change all the time, so they are saved less often (ticket 9).
@@ -117,3 +117,6 @@ A library can supply pins. After setup they work like the ESP32's own: pick one 
 - Write the OLED library (from `docs/later/oled-library.md`).
 - A one-place pin map, when the I/O Configuration section is redone.
 - Libraries for the PCF8574, PCF8575, TCA9555 and MCP23017 (TCA9554 comes first, for the Waveshare relays).
+
+## Built (2026-12-25)
+Every line of "Pins from a library" is built, in tickets 6 to 11 (docs/library-pins-tickets.md). Choices that went beyond the text, and what was not done, are under "Decisions made while building" there. Short list: ranges travel with the program (not in the library hash); the first `scan: background` library runs on core 0; SPI libraries are checked in the editor but the firmware has no SPI bus for them yet; the real chips (TCA9554, ADS1115, PCA9685) are only tested against fakes.
