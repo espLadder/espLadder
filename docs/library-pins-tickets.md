@@ -254,3 +254,7 @@ Design: docs/library-design.md, section **Pins from a library**. Six tickets, bu
 - Two real faults found by the test, both fixed: (1) the skill named pioarduino release `3.2.1`, which does not exist (404). The one now named, `53.03.13`, built the W5500 board for the S3. (2) The agent wrote the relay chip's address as `"address": 32` (a role) while the library's setting is called `addr`. `requiredSettings` now accepts a role name as the key, and the skill says settings are named by role.
 - Browser check: pasting a Waveshare definition (shortened by hand) into Add board adds the board and the TCA9554 library marked as needed by it, with the Console line "Added TCA9554 digital I/O chip, needed by ...". The full fixture's firmware build is `tools/fwbuild.mjs test/fixtures/waveshare_s3_poe_8di_8ro.json <project>`: ESP32-S3, RAM 110588, flash 1255504. The real Download (flash) was not run.
 - Not done: flashing any board, SPI firmware bus for libraries, a real chip test of ADS1115 and PCA9685.
+
+**After ticket 11 (check of the finished work)**
+- Outputs that do not change are written once a second (`PIN_REFRESH_MS`). Before this, a chip with only outputs was never contacted while they were steady, so a pulled wire was not noticed and its outputs were not written again when it came back.
+- The PCA9685 test library turns on auto-increment before the first write of its outputs. Before this, outputs could stay on after the ESP32 restarted while the chip kept its power.

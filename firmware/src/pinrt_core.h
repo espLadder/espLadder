@@ -2,7 +2,7 @@
 // libraries' PinLib objects. No Arduino here, so test/pinrt_host.cpp drives it with a fake bus.
 //
 // Per scan, from main.cpp: readAll() once before the inputs are read, get() and put() for each pin entry, flush() once after the
-// outputs are written. A chip is read only when the program uses one of its inputs, and written only when an output changed.
+// outputs are written. A chip is read only when the program uses one of its inputs, and written when an output changed or once a second.
 // A library is a PinLib (pinlib.h): the program load makes new objects every time, so what must survive an online edit is kept here.
 //
 // A chip that stops answering: PIN_LOST_AFTER transfers in a row that fail count as lost. Until then the last value stays.
@@ -17,6 +17,7 @@
 
 #define PIN_LOST_AFTER 3      // failed transfers in a row before a chip counts as lost
 #define PIN_RETRY_MS 1000     // a lost chip is tried again this often
+#define PIN_REFRESH_MS 1000   // outputs that do not change are still written this often, so a chip with only outputs is noticed when it is lost
 #define PIN_EVENTS 8
 enum PinEvent : uint8_t { PEV_LOST = 1, PEV_BACK = 2 };
 struct PinEvt { uint16_t seq = 0; uint8_t inst = 0, kind = 0; };
@@ -32,6 +33,7 @@ struct PinInst {
   bool ok = true;                        // the last transfer was answered
   uint8_t fails = 0;                     // transfers that failed in a row
   bool lost = false;
+  uint32_t lastWrite = 0;                // when the outputs were last written
   uint32_t nextTry = 0;                  // when a lost chip is tried again
   uint8_t keepIn[PINLIB_MAX_CH] = {0};   // inputs: 1 when the tag has Retain (keeps its last value while the chip is lost)
   uint8_t offIn[PINLIB_MAX_CH] = {0};    // inputs: the library value that reads as "off" in the tag (1 for an inverted input)
@@ -169,7 +171,7 @@ class PinRuntime {
       PinInst& s = inst[i];
       if (!s.lib || !s.bus || !(s.hasIn || s.hasOut)) continue;
       s.ok = s.lib->start(*s.bus);
-      if (s.ok) { memcpy(s.sent, s.lib->val, sizeof s.sent); s.sentValid = true; s.fails = 0; }
+      if (s.ok) { memcpy(s.sent, s.lib->val, sizeof s.sent); s.sentValid = true; s.fails = 0; s.lastWrite = now_; }
       else { s.sentValid = false; all = false; s.fails = PIN_LOST_AFTER; goLost(i); }
     }
     return all;
@@ -198,19 +200,19 @@ class PinRuntime {
       result(i, s.lib->readInputs(*s.bus));
     }
   }
-  // After the scan: every chip whose outputs changed since the last write (all of them with force). Background chips: bgStep().
+  // After the scan: every chip whose outputs changed since the last write, or were last written a second ago (all of them with force). Background chips: bgStep().
   void flush(bool force = false) {
     for (int i = 0; i < LVM_MAX_LIB; i++) if (!inst[i].bg) flushOne(i, force);
   }
   void flushOne(int i, bool force) {
     PinInst& s = inst[i];
     if (!s.lib || !s.bus || !s.hasOut || s.lost) return;
-    bool changed = force || !s.sentValid;
+    bool changed = force || !s.sentValid || now_ - s.lastWrite >= PIN_REFRESH_MS;
     for (int c = 0; !changed && c < s.lib->n; c++) if (pinIsOut(s.lib->kind[c]) && s.lib->val[c] != s.sent[c]) changed = true;
     if (!changed) return;
     int32_t snap[PINLIB_MAX_CH]; memcpy(snap, s.lib->val, sizeof snap);   // a scan may change val[] while a background write is on its way
     result(i, s.lib->writeOutputs(*s.bus));
-    if (s.ok) { memcpy(s.sent, snap, sizeof s.sent); s.sentValid = true; }
+    if (s.ok) { memcpy(s.sent, snap, sizeof s.sent); s.sentValid = true; s.lastWrite = now_; }
   }
   // From a background task: reads and writes every chip whose library says "scan": "background", one after the other. The scan only
   // looks at the latest values. Returns true when a chip was talked to (the task rests a little when none was).

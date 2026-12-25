@@ -2595,6 +2595,9 @@ if (gpp.status === 0) {
     ok(line('back:') === 'back: lost 0, answering 1, events 2 kind 2, driven 1', 'a chip that answers again is set up from the start and the held output is written: ' + line('back:'));
     ok(line('missing at power-up:') === 'missing at power-up: start 0, lost 1, events 1, holds retained 0, holds other 1, in4 0', 'a chip missing at power-up is lost at once and a retained input keeps its saved value: ' + line('missing at power-up:'));
     ok(line('its first scan') === 'its first scan costs 0 ms', 'the first scan with the chip missing does not wait for it');
+    ok(line('outputs only, steady') === 'outputs only, steady for 5 s: 5 writes', 'outputs that do not change are written once a second, not every scan: ' + line('outputs only, steady'));
+    ok(line('outputs only, wire') === 'outputs only, wire pulled: lost 1, events 1', 'a chip with only outputs is noticed when it is lost, though no output changes: ' + line('outputs only, wire'));
+    ok(line('outputs only, back') === 'outputs only, back: lost 0, driven 1', 'its outputs are written again when it is back: ' + line('outputs only, back'));
   }
   const exe2 = path.join(d, 'retain_host');
   const b2 = spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe2, path.join(here, 'retain_host.cpp')], { encoding: 'utf8' });

@@ -14,7 +14,7 @@ struct Bus : PinBus {
   // ADS1115: the sample for each channel as the chip would read it (raw 16 bit), the range the last conversion used
   int16_t raw[4] = {0, 0, 0, 0};
   uint8_t pga = 0; int ch = 0; int polls = 0;
-  uint8_t pca[2 + 64];     // what was last written to the PCA9685: reg 0x06 on, 4 bytes per pin
+  uint8_t pca[2 + 64] = {0};   // what the PCA9685 holds: reg 0x06 on, 4 bytes per pin
   uint8_t pcaMode = 0x00, pcaPre = 0;
   int adsXfers = 0;
   bool write(uint8_t a, const uint8_t* b, uint8_t n) override {
@@ -26,7 +26,7 @@ struct Bus : PinBus {
     if (a == 0x40) {
       if (n == 2 && b[0] == 0x00) pcaMode = b[1];
       if (n == 2 && b[0] == 0xFE) pcaPre = b[1];
-      if (n == 65 && b[0] == 0x06) memcpy(pca, b + 1, 64);
+      if (n == 65 && b[0] == 0x06) { if (pcaMode & 0x20) memcpy(pca, b + 1, 64); else pca[0] = b[64]; }   // without auto-increment every byte lands in one register
       return true;
     }
     return false;
@@ -61,6 +61,7 @@ int main() {
   addAio(p, 20, 1, 3, LVM_AIO_POUT, 0, 0, 1000);  // PWM 3, duty in slot 20, frequency in slot 21
   addAio(p, 30, 1, 4, LVM_AIO_POUT, 16, 0, 1000); // PWM 4, inverted
   PinRuntime rt;
+  bus.pca[12] = 0; bus.pca[13] = 0x10; bus.pca[14] = bus.pca[15] = 0;   // the chip kept its power through a restart: pin 3 is still fully on
   rt.bind(0, new Ads1115Pins(72), &bus, true);    // background
   rt.bind(1, new Pca9685Pins(64, 1000), &bus, false);
   rt.configure(p, false);

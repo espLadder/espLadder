@@ -117,5 +117,24 @@ int main() {
     uint32_t c = scan(rt, 6);
     printf("its first scan costs %u ms\n", c);
   }
+  // ---- a chip with only outputs, none of them changing (a relay board) ----
+  {
+    Bus bus; bus.add(32);
+    PinRuntime rt;
+    LvmProgram* p = mk(); p->nLib = 1; p->lib[0].hash = 1;
+    addOut(p, 0, 0);
+    rt.bind(0, new Tca9554Pins(32), &bus);
+    rt.configure(p, false); rt.startAll();
+    rt.put(0, 0, true); scan(rt, 0);
+    int before = bus.xfers; uint32_t t = 10;
+    for (; t <= 5000; t += 10) scan(rt, t);
+    printf("outputs only, steady for 5 s: %d writes\n", bus.xfers - before);
+    bus.find(32)->present = false;
+    for (; t <= 7000; t += 10) scan(rt, t);
+    printf("outputs only, wire pulled: lost %d, events %d\n", rt.inst[0].lost, rt.evSeq);
+    bus.find(32)->present = true; bus.find(32)->reg[1] = 0xFF; bus.find(32)->reg[3] = 0xFF;
+    rt.retry(t + 1000); scan(rt, t + 1010);
+    printf("outputs only, back: lost %d, driven %d\n", rt.inst[0].lost, bus.driven(32));
+  }
   return 0;
 }
