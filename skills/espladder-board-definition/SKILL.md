@@ -51,10 +51,7 @@ Optional features, each added only when the board has it:
 "ethernet": { "chip": "w5500", "cs": 16, "sck": 15, "miso": 14, "mosi": 13, "int": 12, "rst": 39 },
 "ethernet": { "chip": "lan8720", "mdc": 23, "mdio": 18, "power": 12, "addr": 0, "clock": "gpio17_out" },
 "i2c": { "sda": 42, "scl": 41 },
-"expanders": [
-  { "chip": "tca9554", "address": 32, "pins": [ { "pin": 0, "caps": "o", "name": "RELAY1" } ] }
-],
-"requires": ["some_library"]
+"requires": [ { "id": "some_library", "settings": { "address": 32 }, "pins": [ { "ch": 0, "number": 101, "name": "RELAY1" } ] } ]
 ```
 
 ## Rules the app enforces (it rejects anything else)
@@ -72,7 +69,7 @@ Optional features, each added only when the board has it:
 - `ethernet` (needed when `network` lists ethernet): a `w5500` on SPI (`cs`, `sck`, `miso`, `mosi`, optional `int` and `rst`), or a `lan8720` on the original ESP32's own Ethernet port (`mdc`, `mdio`, `clock` one of `gpio0_in`, `gpio0_out`, `gpio16_out`, `gpio17_out`, optional `power` and `addr`). A W5500 needs the Arduino ESP32 core 3: add `"platform"` to `pio` (below).
 - `led`: the status LED. A plain LED is its GPIO number, which MUST also be in `pins` (the program may use it). An addressable RGB LED (WS2812 and similar) is `{ "pin": n, "type": "rgb" }`; leave its pin out of `pins`. Leave `led` out when the board has neither.
 - `battery`: battery voltage sense. `pin` is the ADC pin, `ratio` turns the pin voltage into the battery voltage (the divider ratio, 0.5 to 50), optional `enable` is a pin that switches the divider on and `enableLevel` (0 or 1) the level that does. It feeds the "Battery voltage" device tag.
-- `i2c` and `expanders`: I/O on I2C expander chips (`pcf8574`, `pcf8575`, `tca9554`, `tca9555`, `mcp23017`), at most 4. `address` is the I2C address as a number (32 for 0x20). Each expander lists the pins that are used, numbered on the chip (0 to 7, or 0 to 15), with `caps`, `name`, `invert` and (`mcp23017` only) `pull: "up"`, like `pins`. The editor numbers them 64 and up and shows them by name; they work like any other pin. `i2c` gives the bus pins; leave them out of `pins`. Use this for relay boards and the like; when a user wires an expander onto an ordinary board, they make a board definition for that build the same way.
+- `i2c`: the board's I2C wires (`sda`, `scl`). Leave them out of `pins`. They fill in SDA and SCL of every required library that has those settings. Chips on the bus (relay and input chips) are libraries: list the library under `requires` with its `settings` (like `address`) and `pins`: each `{ "ch": 0, "number": 101, "name": "RELAY1" }` gives pin `ch` of the library (counting from 0) a number from 100 to 9999 and an optional name, with `invert` and `pull` like board pins.
 - A screen on the board (an OLED, a TFT): espLadder has no screen support of its own; a screen is driven by a library. Put the screen's pins in `reserved` (why: "OLED screen") so no tag takes them, and add its library to `requires` only if the user gave you its id.
 - `requires`: optional, a list of library ids (at most 8) for hardware none of the features above cover, each a plain id or `{ "id": "x", "version": "1.0.0", "settings": { "address": 32 } }`. `version` is a minimum. `settings` are default values (numbers) for the library. Only use an id the user gave you. The app adds these libraries when the board is picked. Reserve any pins the library uses.
 - `pio.board` is the PlatformIO board id. `pio.flags` takes only `-DNAME` or `-DNAME=value` (letters, digits, underscore, dot, dash). Use it for things like `-DARDUINO_USB_CDC_ON_BOOT=1` when the board uses its native USB for serial. `pio.extra` takes only lines starting with `board_`, `upload_` or `monitor_`, written `key = value` (for example `board_build.partitions = default_8MB.csv`, `board_upload.flash_size = 8MB`, `upload_speed = 460800`). `pio.platform` is optional: `espressif32@x.y.z`, or a pioarduino release (`https://github.com/pioarduino/platform-espressif32/releases/download/<version>/platform-espressif32.zip`) for the Arduino ESP32 core 3. Never add lib_deps, build scripts, other URLs or shell text.

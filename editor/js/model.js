@@ -25,7 +25,7 @@ export const COUNTERS = ['CTU', 'CTD'];
 export const CMP_SYM = { EQU: '=', NEQ: '<>', GRT: '>', LES: '<', GEQ: '>=', LEQ: '<=' };
 export const MATH_SYM = { ADD: '+', SUB: '-', MUL: '*', DIV: '/' };
 export const KINDS = ['input', 'output', 'memory', 'device'];
-// Kinds of an INT tag on a pin of the board itself (never an expander pin), part of espLadder like input and output:
+// Kinds of an INT tag on a pin of the board itself (never a library pin), part of espLadder like input and output:
 //  analogIn   millivolts (0 to about 3300), read every scan; scale it in the rungs with SCL
 //  analogOut  millivolts 0 to 3300; a pin without a real analog output (DAC) gets PWM with the same average voltage
 //  pulseIn    the count; Name.FREQ (REAL, Hz) and Name.WIDTH (us of the last pulse) are read only; writing the tag sets the count (MOV 0 resets it)

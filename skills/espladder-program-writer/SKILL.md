@@ -43,7 +43,7 @@ Everything is a named tag. Never write addresses like I:0/0 or B3:0/0.
 - `type`: `BOOL`, `INT` (32 bit whole number), `REAL` (decimal), `TIMER`, `COUNTER`.
 - `kind`: BOOL tags are `input`, `output` or `memory`. INT tags are `memory`, or one of the pin kinds below. REAL, TIMER and COUNTER are `memory`.
 - `pin`: a GPIO number for a BOOL input or output or an INT pin kind, otherwise `null`. A BOOL input or output with `null` pin is a virtual tag with no hardware (allowed). Memory tags must have `null`.
-- INT pin kinds, each on a GPIO of the board itself (never an expander pin, 64 and up):
+- INT pin kinds, each on a GPIO of the board itself (never a library pin):
   - `analogIn`: the pin's voltage in millivolts (0 to about 3300), read every scan. Read only. Scale it with SCL (for example 0 to 3300 into 0 to 100 psi). On the original ESP32 use pins 32 to 39 (the others do not read while WiFi is on).
   - `analogOut`: sets a voltage in millivolts, 0 to 3300. On the original ESP32, pins 25 and 26 give a real voltage; any other pin gives PWM with the same average. `init` is the start value.
   - `pulseIn`: counts pulses. `Name.FREQ` (REAL, Hz) and `Name.WIDTH` (INT, microseconds of the last pulse) are read only. Writing the tag sets the count: `MOV 0` into it resets it. Optional `edge` (`rising` default, `falling`, `both`) and `filterUs` (ignore edges closer than this, 0 default). `pull` and `invert` work as for an input.
@@ -58,7 +58,7 @@ Everything is a named tag. Never write addresses like I:0/0 or B3:0/0.
 ### Pin rules (the editor refuses a project that breaks them)
 
 - Each GPIO is used by one tag only.
-- Pin must be in the board definition's `pins` and not in `reserved`. A pin with `caps` `i` is input only, `o` output only. Pins numbered 64 and up are on I2C expanders (listed under `expanders` in the definition: pin = 64 + 16 x expander index + pin on the chip) and work like any other pin for BOOL inputs and outputs, but not for the analog and pulse kinds. When a board pin has `invert` or `pull`, give the tag the same `invert` and `pull`. On the original ESP32, GPIO 34 to 39 have no internal pull (use pull `none`), and avoid strapping pins 0, 2, 12, 15 for inputs held at the wrong level at boot.
+- Pin must be in the board definition's `pins` and not in `reserved`. A pin with `caps` `i` is input only, `o` output only. Pins numbered 100 and up are supplied by libraries (the library's `pins`, numbered by the user, shown by name when it has one); a BOOL input or output tag can use them, the analog and pulse kinds cannot yet. When a board pin has `invert` or `pull`, give the tag the same `invert` and `pull`. On the original ESP32, GPIO 34 to 39 have no internal pull (use pull `none`), and avoid strapping pins 0, 2, 12, 15 for inputs held at the wrong level at boot.
 - Outputs cannot use input only pins.
 
 ### Programs
@@ -110,7 +110,7 @@ Rules:
 
 First add an instance to the top level `libs`: `{ "name": "<instance name>", "id": "<library id>", "settings": { ... } }`. In the element, `lib` is the instance name, `fn` is the function id (lower case, shown below), `args` is an array of strings in order (numbers, tag names, or text in double quotes for strings), `ret` is the result tag name or `""`. Max 8 instances. Download of a program that uses libraries needs a one time firmware build, the editor offers it.
 
-Only use libraries whose definition the user gave you. Their functions, arguments and settings are in that definition; copy the definition into `manifests` under its id. A setting of type `pin` is a GPIO number: give it the pin the user wired, following the pin rules (not used by a tag, not reserved, not an expander pin); leave it `null` only when the user has not said, and tell them Download stops until it is set.
+Only use libraries whose definition the user gave you. Their functions, arguments and settings are in that definition; copy the definition into `manifests` under its id. A setting of type `pin` is a GPIO number: give it the pin the user wired, following the pin rules (not used by a tag, not reserved, not a library pin); leave it `null` only when the user has not said, and tell them Download stops until it is set.
 
 A rung with no conditions, only outputs, is always true and runs every scan. Use that for scaling and similar work that should always run.
 

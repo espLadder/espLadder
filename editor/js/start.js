@@ -21,7 +21,7 @@ export const START = [
     ] },
   { id: 'gs-board', title: '2. Set up a real board (first time only)',
     steps: [
-      'Open the Controller menu, choose Controller Properties, and go to Board. A new project has no board yet. Press Add board and paste a board definition (your AI writes one with the board definition skill: Need the skill?), or Browse shared boards. The definition says what the board has: its pins, network, status LED, screen, I2C expanders and build settings.',
+      'Open the Controller menu, choose Controller Properties, and go to Board. A new project has no board yet. Press Add board and paste a board definition (your AI writes one with the board definition skill: Need the skill?), or Browse shared boards. The definition says what the board has: its pins, network, status LED, I2C wires, the libraries it needs and build settings.',
       'Connect the board by USB and pick its port in the list beside Download.',
       'Press Download. It does whatever the board is missing, asking first each time: it installs espLadder on a blank board (a few minutes the first time), asks for your WiFi name and password and sends them over the cable when the board definition lists WiFi, builds in any library code the program needs, and then sends the program.',
       'After the WiFi step the board restarts and joins your network. Its address shows on its screen if it has one, and it appears under WiFi devices in the list beside Download. Pick it there to download over WiFi from now on, or keep using USB.',

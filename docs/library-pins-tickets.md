@@ -214,3 +214,9 @@ Design: docs/library-design.md, section **Pins from a library**. Six tickets, bu
 - Board `requires[].pins` is checked like the library page (numbers, names, invert, pull); a board with only `i2c` (no `oled`) is accepted, and fills `sda`/`scl` settings that have those roles.
 - Test fixture `test/fixtures/libs/tca9554.json` is also saved in `.saved-libraries`. The host test runs its real C++ against a fake bus.
 - Not yet done in the browser: Simulate with a tag on a library pin was checked through the compiler tests only. The add form, numbering, renaming and the duplicate refusal were checked in the browser.
+
+**Ticket 8**
+- Removed `expander_core.h`, its host test, `BOARD_EXPANDERS`, `BOARD_EXP_COUNT`, `EXPANDER_CHIPS`, `EXP_PIN_BASE` (and the helpers that used them), the "exp" marker on pins, and the pull warning for expander pins. A board with `expanders` fails with "Expander chips are libraries now. Add the library and list it under requires." and is not converted.
+- Pin numbers 64 to 99 mean nothing now: a tag on one gets the usual "not in the pin list" error.
+- The board and program writer skills got the smallest edits that remove the old text. Ticket 11 rewrites them.
+- The TCA9554 test library was renamed "TCA9554 digital I/O chip" so the word is gone from the repository, except in the message, its test and the docs.

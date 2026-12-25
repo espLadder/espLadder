@@ -1,6 +1,6 @@
 {
  "id": "tca9554",
- "name": "TCA9554 I/O expander",
+ "name": "TCA9554 digital I/O chip",
  "version": "1.0.0",
  "description": "8 digital pins on an I2C chip, each an input or an output. Relays and opto inputs on boards such as the Waveshare ESP32-S3-POE-ETH-8DI-8RO.",
  "changes": [

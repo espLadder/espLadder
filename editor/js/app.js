@@ -8,7 +8,7 @@ import * as dev from './device.js';
 import { BOARD, BOARD_EDITOR_FW } from './model.js';
 import { boardCopy, packProject, unpackProject, storedState, PROJECT_FW } from './projstore.js';
 import { createLibView } from './libview.js';
-import { checkBoard, boardSource, pinLabel, isExpPin, hasWifi } from './boardcheck.js';
+import { checkBoard, boardSource, pinLabel, hasWifi } from './boardcheck.js';
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
@@ -1662,10 +1662,9 @@ function setTagPin(tg, v) {
     }
     return;
   }
-  if (p.invert !== undefined || p.pull !== undefined || p.exp) tg.invert = !!p.invert;
-  if (tg.kind === 'input' || tg.kind === 'pulseIn') tg.pull = p.pull || (p.exp ? 'none' : tg.pull);
+  if (p.invert !== undefined || p.pull !== undefined) tg.invert = !!p.invert;
+  if (tg.kind === 'input' || tg.kind === 'pulseIn') tg.pull = p.pull || tg.pull;
 }
-// Pins a tag of this kind can use. Analog and pulse kinds need a GPIO of the board itself, never an expander pin.
 // Who uses each pin: tags with a pin and library pin settings ("Name" or "Lib.setting"). skip leaves one user out (the one being edited).
 function pinUsers(skip) {
   const m = new Map();
@@ -1677,11 +1676,11 @@ function pinUsers(skip) {
   return m;
 }
 const pinOpt = (p, cur, u) => {
-  const lbl = pinLabel(board(), p.pin), gp = p.name && !p.exp ? ` (GPIO ${p.pin})` : '';
+  const lbl = pinLabel(board(), p.pin), gp = p.name ? ` (GPIO ${p.pin})` : '';
   return `<option value="${p.pin}" ${cur !== null && cur !== '' && cur !== undefined && +cur === p.pin ? 'selected' : ''}>${esc(lbl)}${gp}${p.warn ? ' (' + esc(p.warn) + ')' : ''}${u ? ' [used by ' + esc(u) + ']' : ''}</option>`;
 };
 function pinOptions(cur, kind, self) {
-  const pins = board().pins.filter((p) => (isInKind(kind) ? p.caps !== 'o' : p.caps !== 'i') && !(isPinKind(kind) && p.exp));
+  const pins = board().pins.filter((p) => (isInKind(kind) ? p.caps !== 'o' : p.caps !== 'i'));
   const users = pinUsers(self);
   // The pins libraries supply come after the board's own: the name, or the number when there is none. Only those that can do this kind.
   const lib = isPinKind(kind) ? [] : pickablePins(project, kind);
@@ -1694,7 +1693,7 @@ function pinOptions(cur, kind, self) {
 // The pin picker of a library pin setting: GPIO pins of the board only. A pin the setting holds that is not in the board's list
 // (a board's own library on a reserved pin, or a default from the library) stays listed so the picker shows the truth.
 function libPinOptions(cur, who) {
-  const pins = board().pins.filter((p) => !p.exp);
+  const pins = board().pins;
   const users = pinUsers(who);
   const has = cur !== null && cur !== undefined && cur !== '' && +cur >= 0;
   const extra = has && !pins.some((p) => p.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
@@ -4062,7 +4061,7 @@ function openAddBoard(editId) {
   const old = editId ? allBoards().find((b) => b.id === editId) : null;
   if (editId && !old) return toast('That board is not on this computer or in this project any more.');
   m.innerHTML = `<div class="dlbox" style="max-width:640px;width:92vw"><h3>${old ? 'Edit board: ' + esc(old.name) : 'Add a board'}</h3>
-    <p class="muted small">${old ? 'This is the definition of the board: pins, network, LED, expanders, build settings. Change what you need, then save it for this project only, or as a new board you can pick in other projects too.' : 'Ask your AI to write a board definition with the espladder-board-definition skill (give it the board\'s name or a link to its pinout), then paste the result here.'} <a href="#" id="abSkill">Need the skill?</a></p>
+    <p class="muted small">${old ? 'This is the definition of the board: pins, network, LED, build settings. Change what you need, then save it for this project only, or as a new board you can pick in other projects too.' : 'Ask your AI to write a board definition with the espladder-board-definition skill (give it the board\'s name or a link to its pinout), then paste the result here.'} <a href="#" id="abSkill">Need the skill?</a></p>
     <textarea id="abText" spellcheck="false" placeholder='{ "format": "espladder-board", ... }' style="width:100%;height:${old ? 340 : 230}px;font:12px ui-monospace,Menlo,Consolas,monospace"></textarea>
     <div id="abErr" class="small" style="color:var(--bad);white-space:pre-wrap;margin-top:6px"></div>
     <div class="row">${old ? '<button class="primary" id="abAdd" title="The changed board is kept inside this project file. Other projects keep the board as it was.">Save for this project only</button><button id="abNew" title="Keep it on this computer too, under a new name, to pick in other projects">Save as a new board...</button>' : '<button class="primary" id="abAdd">Add board</button><button id="abBrowse" title="Boards other people have shared, ready to add">Browse shared boards...</button>'}<button id="abClose">Close</button></div></div>`;

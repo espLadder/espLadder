@@ -3,7 +3,7 @@
 import { buildMqttMap } from './mqtt.js';
 import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
 import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV } from './package.js';
-import { pinLabel, EXP_PIN_BASE, boardNetworks } from './boardcheck.js';
+import { pinLabel, boardNetworks } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
 import { libraryPins, checkLibraryPins, PIN_MIN } from './libpins.js';
 const MAX_RETAIN = LIMITS.retain;
@@ -22,8 +22,8 @@ export const ADC_PINS = {
   'ESP32-P4': { adc1: range(16, 23), adc2: range(49, 54) },
 };
 const AIO_CODE = { analogIn: 1, analogOut: 2, pulseIn: 3, pulseOut: 4 };
-// Where a tag's pin number points in the package: a pin of the board itself, or (until the built-in expanders are gone) a pin on one.
-const place = (pin) => pin >= EXP_PIN_BASE ? { source: SRC_LIB, index: Math.floor((pin - EXP_PIN_BASE) / 16), number: (pin - EXP_PIN_BASE) % 16 } : { source: SRC_BOARD, index: 0, number: pin };
+// Where a tag's pin number points in the package: a pin of the board itself.
+const place = (pin) => ({ source: SRC_BOARD, index: 0, number: pin });
 
 const u32 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
 const f32bits = (v) => { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v, true); return b.getInt32(0, true); };
@@ -107,12 +107,8 @@ export function compileProject(project, board) {
       if (!pi) { err(`${lbl} (${t.name}) is not in the pin list for ${board.name}`, 'tags'); return; }
       if (t.kind === 'output' && pi.caps === 'i') { err(`${lbl} (${t.name}) is input only`, 'tags'); return; }
       if (t.kind === 'input' && pi.caps === 'o') { err(`${lbl} (${t.name}) is output only`, 'tags'); return; }
-      if (t.kind === 'input' && !pi.exp && board.chip === 'ESP32' && pin >= 34 && t.pull && t.pull !== 'none')
+      if (t.kind === 'input' && board.chip === 'ESP32' && pin >= 34 && t.pull && t.pull !== 'none')
         warn(`${lbl} (${t.name}) has no internal pull resistor on the ESP32`, 'tags');
-      if (t.kind === 'input' && pi.exp && t.pull && t.pull !== 'none') {
-        const x = board.expanders?.[Math.floor((pin - EXP_PIN_BASE) / 16)];
-        if (!(x && x.chip === 'mcp23017' && t.pull === 'up')) warn(`${lbl} (${t.name}) is on a ${x ? x.chip : 'expander'}, which has no internal pull-${t.pull === 'down' ? 'down' : 'up'}: the setting is ignored`, 'tags');
-      }
     }
     if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
     usedPins.set(pin, t.name);
@@ -136,7 +132,6 @@ export function compileProject(project, board) {
     const pin = +t.pin, lbl = pinLabel(board, pin);
     if (libPinOf(pin)) { err(`${libPinOf(pin).name || pin} (${t.name}) is a library pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
     if (pin >= PIN_MIN && !pinInfo(pin)) { err(`${t.name} is on pin ${pin}, which no library supplies any more. Pick another pin.`, 'tags'); return; }
-    if (pin >= EXP_PIN_BASE) { err(`${lbl} (${t.name}) is an expander pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
     if (board && !board.none) {
       const r = reservedInfo(pin);
       if (r) { err(`${lbl} (${t.name}) is reserved: ${r.why}`, 'tags'); return; }
@@ -375,7 +370,6 @@ export function compileProject(project, board) {
       const who = `${inst.name}.${setting.name}`;
       if (pin === null) { emptyLibPins.push({ lib: inst.name, setting: setting.name, label: setting.label || setting.name }); warn(`Library ${inst.name}: the pin "${setting.label || setting.name}" is not set. Download stops until it is (Libraries, ${inst.name})`, 'libs'); continue; }
       const lbl = pinLabel(board, pin);
-      if (pin >= EXP_PIN_BASE) { err(`${lbl} (${who}) is an expander pin; a library pin needs a GPIO pin of the board itself`, 'libs'); continue; }
       if (board && !board.none && !boardLib) {
         const r = reservedInfo(pin);
         if (r) { err(`${lbl} (${who}) is reserved: ${r.why}`, 'libs'); continue; }
