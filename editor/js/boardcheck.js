@@ -20,9 +20,11 @@
 // so the first expander's pin 0 is pin 64. The firmware reads and writes them every scan, like a GPIO pin.
 // A requires entry is a library id, or { id, version (a minimum like "1.0.0"), settings (default values for the instance) }.
 
+import { LIMITS } from './package.js';
+
 export const CHIPS = ['ESP32', 'ESP32-S2', 'ESP32-S3', 'ESP32-C3', 'ESP32-C6', 'ESP32-H2', 'ESP32-P4'];
 export const EXPANDER_CHIPS = { pcf8574: 8, pcf8575: 16, tca9554: 8, tca9555: 16, mcp23017: 16 };
-export const EXP_BASE = 64;           // pin number of the first expander's pin 0
+export const EXP_PIN_BASE = 64;           // pin number of the first expander's pin 0
 export const MAX_EXPANDERS = 4;
 export const NETWORKS = ['wifi', 'ethernet'];
 const ETH_CLOCKS = ['gpio0_in', 'gpio0_out', 'gpio16_out', 'gpio17_out'];
@@ -35,14 +37,14 @@ const SAFE_PLATFORM = /^(espressif32(@\d+\.\d+\.\d+)?|https:\/\/github\.com\/pio
 const PIN_NAME = /^[A-Za-z][A-Za-z0-9_.\-]{0,15}$/;
 
 // The pin number an expander pin gets, and back.
-export const expPin = (k, j) => EXP_BASE + 16 * k + j;
-export const isExpPin = (n) => Number.isInteger(n) && n >= EXP_BASE && n < EXP_BASE + 16 * MAX_EXPANDERS;
+export const expPin = (k, j) => EXP_PIN_BASE + 16 * k + j;
+export const isExpPin = (n) => Number.isInteger(n) && n >= EXP_PIN_BASE && n < EXP_PIN_BASE + 16 * MAX_EXPANDERS;
 // How a pin is shown: its name from the board definition, else GPIO n (or X1.3 for an expander pin).
 export function pinLabel(board, pin) {
   if (pin === null || pin === undefined || pin === '') return '';
   const n = +pin, p = board?.pins?.find((x) => x.pin === n);
   if (p?.name) return p.name;
-  return isExpPin(n) ? `X${Math.floor((n - EXP_BASE) / 16) + 1}.${(n - EXP_BASE) % 16}` : `GPIO ${n}`;
+  return isExpPin(n) ? `X${Math.floor((n - EXP_PIN_BASE) / 16) + 1}.${(n - EXP_PIN_BASE) % 16}` : `GPIO ${n}`;
 }
 export const boardNetworks = (b) => (b && Array.isArray(b.network) ? b.network : []);
 export const hasWifi = (b) => boardNetworks(b).includes('wifi');
@@ -222,7 +224,7 @@ export function checkBoard(def) {
 // requires: optional, kept as a normalised list of { id, version?, settings? }
 function checkRequires(list, e) {
   if (list === undefined) return undefined;
-  if (!Array.isArray(list) || list.length > 8) { e('"requires" must be a list of at most 8 library ids'); return undefined; }
+  if (!Array.isArray(list) || list.length > LIMITS.libs) { e(`"requires" must be a list of at most ${LIMITS.libs} library ids`); return undefined; }
   const requires = [];
   const ids = new Set();
   list.forEach((r, i) => {

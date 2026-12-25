@@ -108,7 +108,7 @@ export const HELP = [
   { id: 'bgbuild', group: 'Libraries', match: /background firmware build/, title: 'Background firmware builds',
     what: 'When you add, remove or update a library, or change the board, the helper builds the firmware in the background a few seconds later, at low priority so it stays out of your way. The next Download that needs new firmware then only uploads it. Download always builds what the project has at that moment, so a library you removed is never sent. A background build that fails says so once in the Console; it does not open the Console.',
     fix: 'Press Show the log on the Console line to read why it failed (often a library that does not compile, or no internet for a PlatformIO package). Fix the library definition, or press Download to try again.', go: 'libs' },
-  { id: 'libs', group: 'Libraries', match: /has no library definition|At most 8 library/, title: 'Library setup',
+  { id: 'libs', group: 'Libraries', match: /has no library definition|At most 16 library/, title: 'Library setup',
     what: 'A library instance has no library definition, or there are more than 8 instances.', fix: 'Open Library Manager and remove or re-add the instance.', go: 'libs' },
   // ---- guides (no Console message; opened from the MQTT card) ----
   // ---- guides: tags and the data table ----

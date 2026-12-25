@@ -92,21 +92,21 @@ void aio_begin(const LvmProgram* p, int32_t* dt) {
     const LvmAio& a = p->aio[i];
     AioState& s = st[i];
     memset((void*)&s, 0, sizeof s);
-    s.pin = a.pin; s.kind = a.kind; s.invert = (a.flags >> 4) & 1;
+    s.pin = (uint8_t)a.number; s.kind = a.kind; s.invert = (a.flags >> 4) & 1;
     switch (a.kind) {
       case LVM_AIO_AIN:
         break;  // analogReadMilliVolts sets the pin up on first use
       case LVM_AIO_AOUT:
-        if (!isDac(a.pin)) { pwmStart(s, AOUT_HZ, AOUT_BITS); pwmDuty(s, 0); }
-        else dacOut(a.pin, 0);
+        if (!isDac(a.number)) { pwmStart(s, AOUT_HZ, AOUT_BITS); pwmDuty(s, 0); }
+        else dacOut(a.number, 0);
         break;
       case LVM_AIO_PIN: {
         int pull = a.flags & 3;
         s.core.init((uint8_t)((a.flags >> 2) & 3), a.param);
         s.offset = -dt[a.slot];  // an online change keeps the count the program had
         s.put = dt[a.slot];
-        pinMode(a.pin, pull == 1 ? INPUT_PULLUP : pull == 2 ? INPUT_PULLDOWN : INPUT);
-        attachInterruptArg(digitalPinToInterrupt(a.pin), pulseIsr, &s, CHANGE);
+        pinMode(a.number, pull == 1 ? INPUT_PULLUP : pull == 2 ? INPUT_PULLDOWN : INPUT);
+        attachInterruptArg(digitalPinToInterrupt(a.number), pulseIsr, &s, CHANGE);
         break;
       }
       case LVM_AIO_POUT:
@@ -139,7 +139,7 @@ void aio_read(const LvmProgram* p, int32_t* dt) {
     AioState& s = st[i];
     if (a.kind == LVM_AIO_AIN) {
       uint32_t sum = 0;
-      for (int k = 0; k < 4; k++) sum += analogReadMilliVolts(a.pin);
+      for (int k = 0; k < 4; k++) sum += analogReadMilliVolts(a.number);
       dt[a.slot] = (int32_t)(sum / 4);
     } else if (a.kind == LVM_AIO_PIN) {
       s.put = (int32_t)s.core.count - s.offset;
@@ -157,7 +157,7 @@ void aio_write(const LvmProgram* p, int32_t* dt) {
     if (a.kind == LVM_AIO_PIN) {
       if (dt[a.slot] != s.put) s.offset = (int32_t)(s.put + s.offset) - dt[a.slot];  // the program wrote a new count
     } else if (a.kind == LVM_AIO_AOUT) {
-      if (isDac(a.pin)) dacOut(a.pin, dt[a.slot]);
+      if (isDac(a.number)) dacOut(a.number, dt[a.slot]);
       else pwmDuty(s, iox_mv_duty(dt[a.slot], AOUT_BITS));
     } else if (a.kind == LVM_AIO_POUT) {
       int32_t hz = clampHz(dt[a.slot + 1]);
@@ -172,13 +172,13 @@ void aio_off(const LvmProgram* p) {
   for (int i = 0; i < nSt && i < p->nAio; i++) {
     const LvmAio& a = p->aio[i];
     AioState& s = st[i];
-    if (a.kind == LVM_AIO_AOUT) { if (isDac(a.pin)) dacOut(a.pin, 0); else pwmDuty(s, 0); }
+    if (a.kind == LVM_AIO_AOUT) { if (isDac(a.number)) dacOut(a.number, 0); else pwmDuty(s, 0); }
     else if (a.kind == LVM_AIO_POUT) { s.put = -1; pwmDuty(s, s.invert ? iox_pct_duty(100, s.bits) : 0); }
   }
 }
 
 bool aio_uses_pin(const LvmProgram* p, int pin) {
-  for (int i = 0; i < p->nAio; i++) if (p->aio[i].pin == pin) return true;
+  for (int i = 0; i < p->nAio; i++) if (p->aio[i].source == LVM_SRC_BOARD && p->aio[i].number == pin) return true;
   return false;
 }
 bool aio_read_only(const LvmProgram* p, int slot) {

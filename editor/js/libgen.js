@@ -1,6 +1,7 @@
 // Turns the manifests of the libraries used by a project into C++ glue for the firmware.
 // Output files go to firmware/src (lib_glue.cpp, lib_glue.h) and the PlatformIO dependency list.
 import { getManifest, manifestHash } from './libs.js';
+import { LIMITS } from './package.js';
 
 const hex = (n) => '0x' + (n >>> 0).toString(16).toUpperCase() + 'u';
 const q = (s) => JSON.stringify(String(s));
@@ -33,7 +34,7 @@ export function generateGlue(project) {
   P('static inline float lf(int32_t v) { float f; memcpy(&f, &v, 4); return f; }');
   P('static inline int32_t fi(float f) { int32_t v; memcpy(&v, &f, 4); return v; }');
   P('static void* g_obj[LVM_MAX_LIB];');
-  P('static int g_drv[LVM_MAX_LIB] = {-1, -1, -1, -1, -1, -1, -1, -1};');
+  P(`static int g_drv[LVM_MAX_LIB] = { ${Array(LIMITS.libs).fill('-1').join(', ')} };  // as many as the library limit`);
   P('static bool g_dirty[LVM_MAX_LIB];');
   const hasOff = mans.some((m) => m.functions.some((f) => f.off));
   if (hasOff) {

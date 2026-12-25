@@ -38,8 +38,7 @@ export const isPinKind = (k) => PIN_KINDS.includes(k);
 export const isInKind = (k) => k === 'input' || k === 'analogIn' || k === 'pulseIn';  // reads its pin
 export const PULSE_EDGES = ['rising', 'falling', 'both'];
 // Device tags: the firmware keeps these tags up to date with values about the board itself. Read only in ladder.
-// id is sent to the board as pin 200 + id (firmware/src/ladder_vm.h LVM_DEV_BASE). Keep in sync with main.cpp devValue().
-export const DEV_BASE = 200;
+// id is sent to the board as an input entry with source 2 (editor/js/package.js). Keep in sync with main.cpp devValue().
 export const DEVICE_SOURCES = [
   { id: 0, name: 'Scan time, last (us)', type: 'INT', fast: true },
   { id: 1, name: 'Scan time, longest since load (us)', type: 'INT', fast: true },
@@ -372,8 +371,8 @@ export function emptyProject(board) {
   });
 }
 export const BOARD_EDITOR_FW = '0.2.24';  // firmware that can store and serve the editor page (POST /api/editor, GET /)
-export const EDITOR_FW = '0.4.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
+export const EDITOR_FW = '0.5.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
 export const MQTT_DEV_FW = '0.2.23';  // device sources 14 to 17 (MQTT status) need at least this firmware
 export const CORE_LOAD_FW = '0.2.18';  // device source 13 (Library core busy) needs at least this firmware
-export const AIO_FW = '0.4.0';     // analog and pulse tag kinds (LDR5 packages)
+export const PKG_FW = '0.5.0';     // reads LDR6 packages (every program the editor writes)
 export const RETAIN_FW = '0.2.21';   // retained tag values (NVS save/restore across power cycles)

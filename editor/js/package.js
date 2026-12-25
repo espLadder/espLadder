@@ -1,6 +1,6 @@
-// Program package format (LDR4), little endian.
-//  0  "LDR4"
-//  4  u8  version (4)
+// Program package format (LDR6), little endian. Keep in sync with firmware/src/ladder_vm.cpp.
+//  0  "LDR6"
+//  4  u8  version (6)
 //  5  u8  reserved
 //  6  u16 scanMs
 //  8  u16 nSlots      data table slots in use
@@ -13,10 +13,11 @@
 // 22  u16 strLen      bytes of string constants
 // 24  u16 nRetain     slot indices to save in NVS on the board
 // 26  u16 retainPeriod  save period in seconds (0 = retain disabled)
-// 28  u16 nAio      LDR5 only: analog and pulse pins (the header is then 30 bytes)
-// 28/30 nIn    * { u16 slot, u8 pin, u8 mode (0 none,1 pullup,2 pulldown), u8 invert }
-//     nOut     * { u16 slot, u8 pin, u8 invert }
-//     nAio     * { u16 slot, u8 pin, u8 kind (1 analog in, 2 analog out, 3 pulse in, 4 pulse out), u8 flags, u32 param }  LDR5 only
+// 28  u16 nAio        analog and pulse pins
+// 30  entries:
+//     nIn      * { u16 slot, u8 source, u8 index, u16 number, u8 mode (0 none,1 pullup,2 pulldown), u8 invert, u8 range, u8 flags }
+//     nOut     * { u16 slot, u8 source, u8 index, u16 number, u8 mode (0), u8 invert, u8 range, u8 flags }
+//     nAio     * { u16 slot, u8 source, u8 index, u16 number, u8 kind (1 analog in, 2 analog out, 3 pulse in, 4 pulse out), u8 flags, u8 range, u8 reserved, u32 param }
 //              flags: bits 0-1 pull (0 none, 1 up, 2 down), bits 2-3 edge (0 rising, 1 falling, 2 both), bit 4 invert
 //              param: pulse in noise filter (us), pulse out start frequency (Hz)
 //     nInit    * { u16 slot, i32 value }          initial data table values (floats as raw bits)
@@ -26,12 +27,21 @@
 //     nRetain  * u16 slot index (slots to save and restore across power cycles via NVS)
 //     code bytes (every program's routine, addressed by offset and length)
 //     u32 crc32 (IEEE) of everything above
-// Keep in sync with firmware/src/ladder_vm.cpp
-// LDR3 (version 3, no retain fields) is still accepted by parsePackage for reading back old programs.
-// LDR5 (version 5) is LDR4 plus the analog and pulse pin table; it is written only when a program has such a pin.
+// What a pin entry means is in its source, never in the size of its number:
+//     source 0  a pin of the board itself: number is the GPIO
+//     source 1  a pin supplied by a library: index is the library instance (position in the nLib table), number is the channel
+//     source 2  a device value about the board (inputs only): number is the device source id (model.js DEVICE_SOURCES)
+// range selects one of the library pin's ranges (analog), flags are for later use. Both are 0 until a library pin needs them.
+// Older formats (LDR3, LDR4, LDR5) are refused.
 
-export const PKG_MAGIC = 'LDR4';
+export const PKG_MAGIC = 'LDR6';
+export const OLD_PACKAGE = 'This program is from an older espLadder. Download it again.';
 export const MODE_CODE = { scan: 0, timer: 1, start: 2, call: 3, off: 4 };
+export const SRC_BOARD = 0, SRC_LIB = 1, SRC_DEV = 2;
+// What one program can hold. firmware/src/ladder_vm.h has the same numbers (test/run.js checks they agree).
+// Every count in the package is a u16, so raising one of these needs no new package format.
+export const LIMITS = { aio: 128, inputs: 256, outputs: 256, libs: 16, dev: 32, slots: 1024, inits: 512, retain: 256 };
+const HDR = 30;
 
 export function crc32(bytes) {
   let c = 0xffffffff;
@@ -55,23 +65,18 @@ export function fromHex(hex) {
 }
 
 // progs: [{ mode: 'scan'|..., intervalMs, code: Uint8Array }]
+// inputs, outputs: [{ bit, source, index, number, mode, invert, range, flags }] (range and flags default to 0)
+// aios: analog and pulse pins [{ slot, source, index, number, kind, flags, range, param }]
 // retains: array of slot indices (u16) to persist in NVS across power cycles
 // retainPeriod: save period in seconds (0 = retain disabled)
-// aios: analog and pulse pins [{ slot, pin, kind, flags, param }]
-// Outputs LDR5 when there are analog or pulse pins, LDR4 when retain is used, LDR3 otherwise (LDR3 is accepted by firmware < 0.2.21).
 export function buildPackage({ scanMs, nSlots, inputs, outputs, inits, progs, libs = [], strings = new Uint8Array(0), retains = [], retainPeriod = 0, aios = [] }) {
-  const useV5 = aios.length > 0;
-  const useV4 = !useV5 && (retains.length > 0 || retainPeriod > 0);
-  const hdrSize = useV5 ? 30 : useV4 ? 28 : 24;
   const codeLen = progs.reduce((a, p) => a + p.code.length, 0);
   const enc = new TextEncoder();
   const libBytes = libs.reduce((a, l) => a + 1 + enc.encode(l.name).length + 4 + 1 + l.args.length * 4, 0);
-  const n = hdrSize + inputs.length * 5 + outputs.length * 4 + aios.length * 9 + inits.length * 6 + progs.length * 9 + libBytes + strings.length + retains.length * 2 + codeLen + 4;
+  const n = HDR + inputs.length * 10 + outputs.length * 10 + aios.length * 14 + inits.length * 6 + progs.length * 9 + libBytes + strings.length + retains.length * 2 + codeLen + 4;
   const out = new Uint8Array(n);
   const dv = new DataView(out.buffer);
-  if (useV5) { out.set([0x4c, 0x44, 0x52, 0x35], 0); out[4] = 5; } // LDR5
-  else if (useV4) { out.set([0x4c, 0x44, 0x52, 0x34], 0); out[4] = 4; } // LDR4
-  else        { out.set([0x4c, 0x44, 0x52, 0x33], 0); out[4] = 3; } // LDR3
+  out.set([0x4c, 0x44, 0x52, 0x36], 0); out[4] = 6; // LDR6
   dv.setUint16(6, scanMs, true);
   dv.setUint16(8, nSlots, true);
   dv.setUint16(10, inputs.length, true);
@@ -81,24 +86,24 @@ export function buildPackage({ scanMs, nSlots, inputs, outputs, inits, progs, li
   dv.setUint16(18, codeLen, true);
   dv.setUint16(20, libs.length, true);
   dv.setUint16(22, strings.length, true);
-  if (useV4 || useV5) { dv.setUint16(24, retains.length, true); dv.setUint16(26, retainPeriod, true); }
-  if (useV5) dv.setUint16(28, aios.length, true);
-  let p = hdrSize;
-  for (const i of inputs) {
-    dv.setUint16(p, i.bit, true);
-    out[p + 2] = i.pin; out[p + 3] = i.mode; out[p + 4] = i.invert;
-    p += 5;
-  }
-  for (const o of outputs) {
-    dv.setUint16(p, o.bit, true);
-    out[p + 2] = o.pin; out[p + 3] = o.invert;
-    p += 4;
-  }
+  dv.setUint16(24, retains.length, true);
+  dv.setUint16(26, retainPeriod, true);
+  dv.setUint16(28, aios.length, true);
+  let p = HDR;
+  const putPin = (e) => {
+    dv.setUint16(p, e.bit, true);
+    out[p + 2] = e.source | 0; out[p + 3] = e.index | 0; dv.setUint16(p + 4, e.number, true);
+    out[p + 6] = e.mode | 0; out[p + 7] = e.invert | 0; out[p + 8] = e.range | 0; out[p + 9] = e.flags | 0;
+    p += 10;
+  };
+  for (const i of inputs) putPin(i);
+  for (const o of outputs) putPin(o);
   for (const a of aios) {
     dv.setUint16(p, a.slot, true);
-    out[p + 2] = a.pin; out[p + 3] = a.kind; out[p + 4] = a.flags | 0;
-    dv.setUint32(p + 5, a.param >>> 0, true);
-    p += 9;
+    out[p + 2] = a.source | 0; out[p + 3] = a.index | 0; dv.setUint16(p + 4, a.number, true);
+    out[p + 6] = a.kind; out[p + 7] = a.flags | 0; out[p + 8] = a.range | 0; out[p + 9] = 0;
+    dv.setUint32(p + 10, a.param >>> 0, true);
+    p += 14;
   }
   for (const i of inits) {
     dv.setUint16(p, i.slot, true);
@@ -129,26 +134,27 @@ export function buildPackage({ scanMs, nSlots, inputs, outputs, inits, progs, li
 }
 
 export function parsePackage(bytes) {
-  if (bytes.length < 28) throw new Error('package too short');
+  if (bytes.length < HDR) throw new Error('package too short');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const magic = String.fromCharCode(...bytes.subarray(0, 4));
-  const isV4 = magic === 'LDR4' && bytes[4] === 4;
-  const isV3 = magic === 'LDR3' && bytes[4] === 3;
-  const isV5 = magic === 'LDR5' && bytes[4] === 5;
-  if (!isV4 && !isV3 && !isV5) throw new Error('bad magic');
+  if (/^LDR[345]$/.test(magic)) throw new Error(OLD_PACKAGE);
+  if (magic !== PKG_MAGIC || bytes[4] !== 6) throw new Error('bad magic');
   const crc = dv.getUint32(bytes.length - 4, true);
   if (crc !== crc32(bytes.subarray(0, bytes.length - 4))) throw new Error('bad crc');
   const scanMs = dv.getUint16(6, true), nSlots = dv.getUint16(8, true);
   const nIn = dv.getUint16(10, true), nOut = dv.getUint16(12, true), nInit = dv.getUint16(14, true), nProg = dv.getUint16(16, true);
   const nLib = dv.getUint16(20, true), strLen = dv.getUint16(22, true);
-  const nRetain = isV4 || isV5 ? dv.getUint16(24, true) : 0;
-  const retainPeriod = isV4 || isV5 ? dv.getUint16(26, true) : 0;
-  const nAio = isV5 ? dv.getUint16(28, true) : 0;
-  let p = isV5 ? 30 : isV4 ? 28 : 24;
+  const nRetain = dv.getUint16(24, true), retainPeriod = dv.getUint16(26, true), nAio = dv.getUint16(28, true);
+  let p = HDR;
   const inputs = [], outputs = [], inits = [], progs = [], aios = [];
-  for (let i = 0; i < nIn; i++, p += 5) inputs.push({ bit: dv.getUint16(p, true), pin: bytes[p + 2], mode: bytes[p + 3], invert: bytes[p + 4] });
-  for (let i = 0; i < nOut; i++, p += 4) outputs.push({ bit: dv.getUint16(p, true), pin: bytes[p + 2], invert: bytes[p + 3] });
-  for (let i = 0; i < nAio; i++, p += 9) aios.push({ slot: dv.getUint16(p, true), pin: bytes[p + 2], kind: bytes[p + 3], flags: bytes[p + 4], param: dv.getUint32(p + 5, true) });
+  const getPin = () => {
+    const e = { bit: dv.getUint16(p, true), source: bytes[p + 2], index: bytes[p + 3], number: dv.getUint16(p + 4, true), mode: bytes[p + 6], invert: bytes[p + 7], range: bytes[p + 8], flags: bytes[p + 9] };
+    p += 10;
+    return e;
+  };
+  for (let i = 0; i < nIn; i++) inputs.push(getPin());
+  for (let i = 0; i < nOut; i++) outputs.push(getPin());
+  for (let i = 0; i < nAio; i++, p += 14) aios.push({ slot: dv.getUint16(p, true), source: bytes[p + 2], index: bytes[p + 3], number: dv.getUint16(p + 4, true), kind: bytes[p + 6], flags: bytes[p + 7], range: bytes[p + 8], param: dv.getUint32(p + 10, true) });
   for (let i = 0; i < nInit; i++, p += 6) inits.push({ slot: dv.getUint16(p, true), value: dv.getInt32(p + 2, true) });
   const modes = ['scan', 'timer', 'start', 'call', 'off'];
   const tbl = [];

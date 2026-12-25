@@ -192,4 +192,13 @@ Design: docs/library-design.md, section **Pins from a library**. Six tickets, bu
 
 ## Decisions made while building
 
-(none yet)
+**Ticket 6**
+- Entry layout in LDR6: inputs and outputs are the same 10 bytes `{u16 slot, u8 source, u8 index, u16 number, u8 mode, u8 invert, u8 range, u8 flags}`; analog and pulse entries are 14 bytes with `kind`, `flags`, `range` and a u32 `param`. The header is always 30 bytes. Device values are input entries with source 2 and the device id as the number.
+- Limits are in `LIMITS` (editor/js/package.js) and in `ladder_vm.h`; a test compares them. Initial values went from 256 to 512 (128 pulse out tags each need one) and a compiler error says when they do not fit.
+- The old pin ranges are gone. The built-in expanders, until ticket 8 removes them, are sent as source 1 with the expander number as index and the pin on it as number. Their board pin numbers (64 and up) are only a board definition detail now, named `EXP_PIN_BASE`. Ticket 7 makes source 1 mean library instances, so from that commit the built-in expander code in the firmware is no longer wired in (ticket 8 deletes it).
+- `LvmProgram` is about 12 KB: `loadProgram` parses into a heap copy and moves it into the static `prog`. `lvm_parse` writes `*p` only when it succeeds.
+- Firmware error 11 means an older format; the editor shows "This program is from an older espLadder. Download it again." for it and for LDR3, 4 and 5 read in the editor.
+- Every program is now an LDR6 package, so Download checks the board runs firmware 0.5.0 (`PKG_FW`) for every program, not only for analog and pulse tags.
+- Static RAM on the ESP32-C3: 68,024 bytes before, 84,160 after (+15.8 KB, under the 24 KB limit), so no limit was halved.
+- Added `tools/fwbuild.mjs`: builds the firmware for one board in a temp copy of `firmware/` (the repository stays clean) and prints RAM and flash.
+

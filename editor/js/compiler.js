@@ -1,11 +1,11 @@
-// Compiles a project (tags + programs) into an LDR3/4/5 package (see package.js).
+// Compiles a project (tags + programs) into an LDR6 package (see package.js).
 // Tags are referenced by name (or Name.MEMBER for timers and counters). Slots are assigned by model.js slotMap.
 import { buildMqttMap } from './mqtt.js';
-import { DEV_BASE, deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
-const MAX_RETAIN = 256;
-import { buildPackage } from './package.js';
-import { pinLabel, EXP_BASE, boardNetworks } from './boardcheck.js';
+import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
+import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV } from './package.js';
+import { pinLabel, EXP_PIN_BASE, boardNetworks } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
+const MAX_RETAIN = LIMITS.retain;
 
 // Chip facts for the analog kinds (not board facts: every board with the chip has them).
 // DAC: pins with a real analog output. ADC: pins that can read a voltage; adc2 ones do not work while WiFi is on (ESP32) or may fail.
@@ -21,7 +21,8 @@ export const ADC_PINS = {
   'ESP32-P4': { adc1: range(16, 23), adc2: range(49, 54) },
 };
 const AIO_CODE = { analogIn: 1, analogOut: 2, pulseIn: 3, pulseOut: 4 };
-const MAX_AIO = 16;  // firmware/src/ladder_vm.h LVM_MAX_AIO
+// Where a tag's pin number points in the package: a pin of the board itself, or (until the built-in expanders are gone) a pin on one.
+const place = (pin) => pin >= EXP_PIN_BASE ? { source: SRC_LIB, index: Math.floor((pin - EXP_PIN_BASE) / 16), number: (pin - EXP_PIN_BASE) % 16 } : { source: SRC_BOARD, index: 0, number: pin };
 
 const u32 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
 const f32bits = (v) => { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v, true); return b.getInt32(0, true); };
@@ -57,7 +58,7 @@ export function compileProject(project, board) {
       else if (s.type !== type) err(`Device tag "${t.name}" must be ${s.type} for the source "${s.name}"`, 'tags');
       else {
         if (s.id === 12 && board && !board.none && !board.battery) warn(`Device tag "${t.name}" reads the battery, but the definition of ${board.name} has no battery sense: it stays 0`, 'tags');
-        inputs.push({ bit: slot, pin: DEV_BASE + s.id, mode: 0, invert: 0 });
+        inputs.push({ bit: slot, source: SRC_DEV, index: 0, number: s.id, mode: 0, invert: 0 });
       }
       return;
     }
@@ -91,14 +92,14 @@ export function compileProject(project, board) {
       if (t.kind === 'input' && !pi.exp && board.chip === 'ESP32' && pin >= 34 && t.pull && t.pull !== 'none')
         warn(`${lbl} (${t.name}) has no internal pull resistor on the ESP32`, 'tags');
       if (t.kind === 'input' && pi.exp && t.pull && t.pull !== 'none') {
-        const x = board.expanders?.[Math.floor((pin - EXP_BASE) / 16)];
+        const x = board.expanders?.[Math.floor((pin - EXP_PIN_BASE) / 16)];
         if (!(x && x.chip === 'mcp23017' && t.pull === 'up')) warn(`${lbl} (${t.name}) is on a ${x ? x.chip : 'expander'}, which has no internal pull-${t.pull === 'down' ? 'down' : 'up'}: the setting is ignored`, 'tags');
       }
     }
     if (usedPins.has(pin)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
     usedPins.set(pin, t.name);
-    if (t.kind === 'input') inputs.push({ bit: slot, pin, mode: t.pull === 'up' ? 1 : t.pull === 'down' ? 2 : 0, invert: t.invert ? 1 : 0 });
-    else outputs.push({ bit: slot, pin, invert: t.invert ? 1 : 0 });
+    if (t.kind === 'input') inputs.push({ bit: slot, ...place(pin), mode: t.pull === 'up' ? 1 : t.pull === 'down' ? 2 : 0, invert: t.invert ? 1 : 0 });
+    else outputs.push({ bit: slot, ...place(pin), mode: 0, invert: t.invert ? 1 : 0 });
   });
 
   // An analog or pulse tag: a GPIO of the board itself, set up by the firmware (package table "aio").
@@ -115,7 +116,7 @@ export function compileProject(project, board) {
     const hasPin = t.pin !== null && t.pin !== undefined && t.pin !== '';
     if (!hasPin) { if (isInKind(k)) warn(`Tag "${t.name}" (${lbl0}) has no pin, it stays 0`, 'tags'); return; }
     const pin = +t.pin, lbl = pinLabel(board, pin);
-    if (pin >= EXP_BASE) { err(`${lbl} (${t.name}) is an expander pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
+    if (pin >= EXP_PIN_BASE) { err(`${lbl} (${t.name}) is an expander pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
     if (board && !board.none) {
       const r = reservedInfo(pin);
       if (r) { err(`${lbl} (${t.name}) is reserved: ${r.why}`, 'tags'); return; }
@@ -134,9 +135,13 @@ export function compileProject(project, board) {
     const pull = t.pull === 'up' ? 1 : t.pull === 'down' ? 2 : 0;
     const edge = Math.max(0, PULSE_EDGES.indexOf(t.edge || 'rising'));
     const flags = k === 'pulseIn' ? pull | (edge << 2) | (t.invert ? 16 : 0) : k === 'pulseOut' ? (t.invert ? 16 : 0) : 0;
-    aios.push({ slot, pin, kind: AIO_CODE[k], flags, param: k === 'pulseIn' ? filter : k === 'pulseOut' ? freq : 0 });
+    aios.push({ slot, ...place(pin), kind: AIO_CODE[k], flags, range: 0, param: k === 'pulseIn' ? filter : k === 'pulseOut' ? freq : 0 });
   }
-  if (aios.length > MAX_AIO) err(`At most ${MAX_AIO} analog and pulse tags with a pin (there are ${aios.length})`, 'tags');
+  if (aios.length > LIMITS.aio) err(`At most ${LIMITS.aio} analog and pulse tags with a pin (there are ${aios.length})`, 'tags');
+  if (inputs.filter((i) => i.source !== SRC_DEV).length > LIMITS.inputs) err(`At most ${LIMITS.inputs} digital inputs with a pin`, 'tags');
+  if (inputs.filter((i) => i.source === SRC_DEV).length > LIMITS.dev) err(`At most ${LIMITS.dev} device tags`, 'tags');
+  if (outputs.length > LIMITS.outputs) err(`At most ${LIMITS.outputs} digital outputs with a pin`, 'tags');
+  if (inits.length > LIMITS.inits) err(`Too many tags with a start value (at most ${LIMITS.inits})`, 'tags');
 
   const progIndex = new Map(project.programs.map((p, i) => [p.name, i]));
   if (progIndex.size !== project.programs.length) err('Program names must be unique', 'programs');
@@ -350,7 +355,7 @@ export function compileProject(project, board) {
       const who = `${inst.name}.${setting.name}`;
       if (pin === null) { emptyLibPins.push({ lib: inst.name, setting: setting.name, label: setting.label || setting.name }); warn(`Library ${inst.name}: the pin "${setting.label || setting.name}" is not set. Download stops until it is (Libraries, ${inst.name})`, 'libs'); continue; }
       const lbl = pinLabel(board, pin);
-      if (pin >= EXP_BASE) { err(`${lbl} (${who}) is an expander pin; a library pin needs a GPIO pin of the board itself`, 'libs'); continue; }
+      if (pin >= EXP_PIN_BASE) { err(`${lbl} (${who}) is an expander pin; a library pin needs a GPIO pin of the board itself`, 'libs'); continue; }
       if (board && !board.none && !boardLib) {
         const r = reservedInfo(pin);
         if (r) { err(`${lbl} (${who}) is reserved: ${r.why}`, 'libs'); continue; }
@@ -360,7 +365,7 @@ export function compileProject(project, board) {
       usedPins.set(pin, who);
     }
   }
-  if (libs.length > 8) err('At most 8 library instances', 'libs');
+  if (libs.length > LIMITS.libs) err(`At most ${LIMITS.libs} library instances`, 'libs');
   const retains = [];
   for (const t of project.tags) {
     if (!t.retain) continue;
@@ -376,5 +381,5 @@ export function compileProject(project, board) {
   const ok = errors.length === 0;
   const bytes = ok ? buildPackage({ scanMs, nSlots: Math.min(sm.total, DT_SIZE), inputs, outputs, inits, progs, libs, strings: Uint8Array.from(strBytes), retains, retainPeriod: retains.length ? retainPeriod : 0, aios }) : null;
   for (const m of buildMqttMap(project).problems) warn(m, 'Tags');
-  return { ok, errors, warnings, bytes, stats: { rungs: totalRungs, programs: project.programs.length, codeBytes: progs.reduce((a, p) => a + p.code.length, 0), inputs: inputs.filter((i) => i.pin < DEV_BASE).length, outputs: outputs.length, aios: aios.length, emptyLibPins, tags: project.tags.length, slots: sm.total } };
+  return { ok, errors, warnings, bytes, stats: { rungs: totalRungs, programs: project.programs.length, codeBytes: progs.reduce((a, p) => a + p.code.length, 0), inputs: inputs.filter((i) => i.source !== SRC_DEV).length, outputs: outputs.length, aios: aios.length, emptyLibPins, tags: project.tags.length, slots: sm.total } };
 }

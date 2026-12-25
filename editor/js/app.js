@@ -1,6 +1,6 @@
-import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, DEVICE_SOURCES, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, AIO_FW } from './model.js';
+import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, DEVICE_SOURCES, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW } from './model.js';
 import { compileProject } from './compiler.js';
-import { parsePackage, crc32 } from './package.js';
+import { parsePackage, crc32, OLD_PACKAGE } from './package.js';
 import { scan, createRuntime, initTable, applyForces } from './vm.js';
 import { flowRung } from './flow.js';
 import { renderRung, rungNeed } from './render.js';
@@ -2834,7 +2834,8 @@ function explainReset(host) {
   }, 6000);
 }
 const errText = (err) => err === 9 ? 'The device firmware lacks a library this program uses. Press Download again and accept the offer to build and upload the firmware.'
-  : err === 10 ? 'A library on the device is an older version. Press Download again and accept the offer to build and upload the firmware.' : `Device rejected the program (error ${err})`;
+  : err === 10 ? 'A library on the device is an older version. Press Download again and accept the offer to build and upload the firmware.'
+  : err === 11 ? OLD_PACKAGE : `Device rejected the program (error ${err})`;
 
 let deviceMap = null;  // MQTT tag map last sent to the device
 const mapDirty = () => buildMqttMap(project).text !== deviceMap;
@@ -2865,6 +2866,7 @@ async function pushProgramUsb(port) {
   if (!r.ok) {
     fail(r.err === 9 ? 'The board firmware lacks a library this program uses.'
       : r.err === 10 ? 'A library on the board is an older version.'
+      : r.err === 11 ? OLD_PACKAGE
       : typeof r.err === 'number' ? `The board rejected the program (error ${r.err}).` : r.text,
       r.err === 9 || r.err === 10 ? { label: 'Build and upload', run: () => download() } : undefined);
     return false;
@@ -2876,8 +2878,8 @@ async function pushProgramUsb(port) {
   setTimeout(pollUsbState, 1500);
   return true;
 }
-// A program with an analog or pulse tag on a pin is an LDR5 package, which only firmware AIO_FW and newer reads.
-const usesAio = () => !!(compileResult.ok && compileResult.stats && compileResult.stats.aios);
+// Every program is an LDR6 package, which only firmware PKG_FW and newer reads.
+const needsNewFw = () => !!compileResult.ok;
 // Device tags are filled in by firmware 0.2.4 and newer; older firmware leaves them at 0.
 async function warnDevTags(host) {
   if (!project.tags.some((t) => t.kind === 'device')) return;
@@ -3248,9 +3250,9 @@ async function downloadNow() {
   }
   { const rt = topRoute(); if (!usb && rt.startsWith('aota:')) { if (!(await installViaAota(rt.slice(5)))) return; } }
   if (!usb && !(await ensureLibFirmware())) return;
-  if (!usb && usesAio()) {
+  if (!usb && needsNewFw()) {
     let fw = null; try { fw = (await dev.getInfo(project.deviceHost)).fw; } catch { fw = null; }
-    if (fw && verNum(fw) < verNum(AIO_FW)) return fail(`This program has analog or pulse tags. They need espLadder ${AIO_FW} or newer, and the board runs ${fw}. Update the firmware first.`, { label: 'Open the Firmware card', run: () => openSection('Firmware (build and flash)') });
+    if (fw && verNum(fw) < verNum(PKG_FW)) return fail(`This program needs espLadder ${PKG_FW} or newer, and the board runs ${fw}. Update the firmware first.`, { label: 'Open the Firmware card', run: () => openSection('Firmware (build and flash)') });
   }
   if (!dlSkipped() && !(await confirmDownload(usb))) return;
   busyShow(usb ? 'Sending the program over USB' : mode === 'live' ? 'Loading your changes into the running board' : 'Sending the program to the board');
@@ -3343,9 +3345,9 @@ async function usbPrepare(port) {
   let info = r.info;
   setDevState(info);
   // 1b. analog and pulse tags need firmware that has them
-  if (usesAio() && verNum(info.fw) < verNum(AIO_FW)) {
-    const msg = `This program has analog or pulse tags. They need espLadder ${AIO_FW} or newer, and the board runs ${info.fw}.`;
-    const yes = await askDialog({ title: 'Update espLadder on this board?', wide: true, ok: 'Update it', text: `${msg}\n\nDownload can build espLadder ${AIO_FW} for ${b.name} and upload it over USB now, with this project's libraries. The program on the board is kept.` });
+  if (needsNewFw() && verNum(info.fw) < verNum(PKG_FW)) {
+    const msg = `This program needs espLadder ${PKG_FW} or newer, and the board runs ${info.fw}.`;
+    const yes = await askDialog({ title: 'Update espLadder on this board?', wide: true, ok: 'Update it', text: `${msg}\n\nDownload can build espLadder ${PKG_FW} for ${b.name} and upload it over USB now, with this project's libraries. The program on the board is kept.` });
     if (!yes) { fail(msg, { label: 'Update it', run: () => download() }); return null; }
     const back = await usbInstallFirmware(`Updating espLadder on ${b.name} over USB...`);
     if (!back) return null;

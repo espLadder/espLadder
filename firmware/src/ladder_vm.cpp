@@ -107,42 +107,49 @@ static bool callsOk(const uint16_t* calls, int n) {
 }
 
 int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
-  if (n < 24) return LVM_E_SHORT;
-  const bool isV4 = (memcmp(b, "LDR4", 4) == 0 && b[4] == 4);
-  const bool isV3 = (memcmp(b, "LDR3", 4) == 0 && b[4] == 3);
-  const bool isV5 = (memcmp(b, "LDR5", 4) == 0 && b[4] == 5);  // LDR4 plus analog and pulse pins
-  if (!isV4 && !isV3 && !isV5) return LVM_E_MAGIC;
-  if ((isV4 && n < 28) || (isV5 && n < 30)) return LVM_E_SHORT;
+  if (n < 8) return LVM_E_SHORT;
+  if (memcmp(b, "LDR", 3) == 0 && b[3] >= '3' && b[3] <= '5') return LVM_E_OLD;
+  if (memcmp(b, "LDR6", 4) != 0 || b[4] != 6) return LVM_E_MAGIC;
+  if (n < 30) return LVM_E_SHORT;
   if (rd32(b + n - 4) != lvm_crc32(b, n - 4)) return LVM_E_CRC;
   uint16_t scanMs = rd16(b + 6), nSlots = rd16(b + 8), nIn = rd16(b + 10), nOut = rd16(b + 12);
   uint16_t nInit = rd16(b + 14), nProg = rd16(b + 16), codeLen = rd16(b + 18), nLib = rd16(b + 20), strLen = rd16(b + 22);
-  uint16_t nRetain = (isV4 || isV5) ? rd16(b + 24) : 0;
-  uint16_t retainPeriodS = (isV4 || isV5) ? rd16(b + 26) : 0;
-  uint16_t nAio = isV5 ? rd16(b + 28) : 0;
+  uint16_t nRetain = rd16(b + 24);
+  uint16_t retainPeriodS = rd16(b + 26);
+  uint16_t nAio = rd16(b + 28);
   if (nAio > LVM_MAX_AIO) return LVM_E_IO;
-  if (nIn > LVM_MAX_IO || nOut > LVM_MAX_IO || nInit > LVM_MAX_INIT || nProg > LVM_MAX_PROG || nSlots > LVM_DT_SIZE || nLib > LVM_MAX_LIB || nRetain > LVM_MAX_RETAIN) return LVM_E_IO;
-  size_t q = isV5 ? 30 : isV4 ? 28 : 24;
-  if (q + (size_t)nIn * 5 + (size_t)nOut * 4 + (size_t)nAio * 9 + (size_t)nInit * 6 + (size_t)nProg * 9 + 4 > n) return LVM_E_SIZE;
+  if (nIn > LVM_MAX_IN + LVM_MAX_DEV || nOut > LVM_MAX_OUT || nInit > LVM_MAX_INIT || nProg > LVM_MAX_PROG || nSlots > LVM_DT_SIZE || nLib > LVM_MAX_LIB || nRetain > LVM_MAX_RETAIN) return LVM_E_IO;
+  size_t q = 30;
+  if (q + (size_t)nIn * 10 + (size_t)nOut * 10 + (size_t)nAio * 14 + (size_t)nInit * 6 + (size_t)nProg * 9 + 4 > n) return LVM_E_SIZE;
   LvmProgram* t = (LvmProgram*)calloc(1, sizeof(LvmProgram));
   if (!t) return LVM_E_MEM;
   int err = LVM_OK;
   int nReal = 0, nDev = 0;
-  for (int i = 0; i < nIn; i++, q += 5) {
-    uint16_t slot = rd16(b + q); uint8_t pin = b[q + 2];
+  for (int i = 0; i < nIn; i++, q += 10) {
+    uint16_t slot = rd16(b + q); uint8_t source = b[q + 2];
     if (slot >= LVM_DT_SIZE) err = LVM_E_IO;
-    if (pin >= LVM_DEV_BASE) {  // device tag: the firmware keeps it up to date, no GPIO
-      if (nDev < LVM_MAX_DEV) { t->dev[nDev].slot = slot; t->dev[nDev].src = (uint8_t)(pin - LVM_DEV_BASE); nDev++; } else err = LVM_E_IO;
-    } else { t->in[nReal].slot = slot; t->in[nReal].pin = pin; t->in[nReal].mode = b[q + 3]; t->in[nReal].invert = b[q + 4]; nReal++; }
+    if (source == LVM_SRC_DEV) {  // device tag: the firmware keeps it up to date, no pin
+      if (nDev < LVM_MAX_DEV) { t->dev[nDev].slot = slot; t->dev[nDev].src = rd16(b + q + 4); nDev++; } else err = LVM_E_IO;
+    } else if (source > LVM_SRC_LIB || nReal >= LVM_MAX_IN) err = LVM_E_IO;
+    else {
+      LvmInput& e = t->in[nReal++];
+      e.slot = slot; e.source = source; e.index = b[q + 3]; e.number = rd16(b + q + 4);
+      e.mode = b[q + 6]; e.invert = b[q + 7]; e.range = b[q + 8]; e.flags = b[q + 9];
+      if (source == LVM_SRC_BOARD && e.number >= LVM_MAX_GPIO) err = LVM_E_IO;
+    }
   }
-  for (int i = 0; i < nOut; i++, q += 4) {
-    t->out[i].slot = rd16(b + q); t->out[i].pin = b[q + 2]; t->out[i].invert = b[q + 3];
-    if (t->out[i].slot >= LVM_DT_SIZE) err = LVM_E_IO;
+  for (int i = 0; i < nOut; i++, q += 10) {
+    LvmOutput& e = t->out[i];
+    e.slot = rd16(b + q); e.source = b[q + 2]; e.index = b[q + 3]; e.number = rd16(b + q + 4);
+    e.mode = b[q + 6]; e.invert = b[q + 7]; e.range = b[q + 8]; e.flags = b[q + 9];
+    if (e.slot >= LVM_DT_SIZE || e.source > LVM_SRC_LIB || (e.source == LVM_SRC_BOARD && e.number >= LVM_MAX_GPIO)) err = LVM_E_IO;
   }
-  for (int i = 0; i < nAio; i++, q += 9) {
+  for (int i = 0; i < nAio; i++, q += 14) {
     LvmAio& a = t->aio[i];
-    a.slot = rd16(b + q); a.pin = b[q + 2]; a.kind = b[q + 3]; a.flags = b[q + 4]; a.param = rd32(b + q + 5);
+    a.slot = rd16(b + q); a.source = b[q + 2]; a.index = b[q + 3]; a.number = rd16(b + q + 4);
+    a.kind = b[q + 6]; a.flags = b[q + 7]; a.range = b[q + 8]; a.pad = 0; a.param = rd32(b + q + 10);
     int size = a.kind == LVM_AIO_PIN ? 3 : a.kind == LVM_AIO_POUT ? 2 : 1;
-    if (a.kind < LVM_AIO_AIN || a.kind > LVM_AIO_POUT || a.pin >= 64 || a.slot + size > LVM_DT_SIZE) err = LVM_E_IO;
+    if (a.kind < LVM_AIO_AIN || a.kind > LVM_AIO_POUT || a.source > LVM_SRC_LIB || (a.source == LVM_SRC_BOARD && a.number >= LVM_MAX_GPIO) || a.slot + size > LVM_DT_SIZE) err = LVM_E_IO;
   }
   for (int i = 0; i < nInit; i++, q += 6) {
     t->init[i].slot = rd16(b + q); t->init[i].value = (int32_t)rd32(b + q + 2);
@@ -168,7 +175,7 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
   if (q + strLen + (size_t)nRetain * 2 + codeLen + 4u != n) { free(t); return LVM_E_SIZE; }
   if (strLen && b[q + strLen - 1] != 0) { free(t); return LVM_E_CODE; }
   for (int i = 0; i < nProg; i++) if ((uint32_t)t->prog[i].off + t->prog[i].len > codeLen) { free(t); return LVM_E_CODE; }
-  // parse retain slot list (between strings and code in LDR4)
+  // parse retain slot list (between strings and code)
   const uint8_t* retainBuf = b + q + strLen;
   for (int i = 0; i < nRetain; i++) {
     uint16_t slot = rd16(retainBuf + i * 2);
@@ -188,10 +195,10 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
   memcpy(t->code + codeLen, b + q, strLen);
   t->strings = t->code + codeLen;
   t->strLen = strLen;
-  t->nLib = (uint8_t)nLib;
+  t->nLib = nLib;
   t->codeLen = codeLen;
-  t->nAio = (uint8_t)nAio;
-  t->nIn = (uint8_t)nReal; t->nDev = (uint8_t)nDev; t->nOut = (uint8_t)nOut; t->nProg = (uint8_t)nProg; t->nInit = nInit;
+  t->nAio = nAio;
+  t->nIn = (uint16_t)nReal; t->nDev = (uint16_t)nDev; t->nOut = nOut; t->nProg = nProg; t->nInit = nInit;
   t->nSlots = nSlots;
   t->scanMs = scanMs < 1 ? 1 : (scanMs > 1000 ? 1000 : scanMs);
   *p = *t;

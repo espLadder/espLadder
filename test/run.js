@@ -789,9 +789,9 @@ if (gpp.status === 0) {
   const pkg = parsePackage(r.bytes);
   const at = (n) => slotMap(q).bases.get(n).base;
   const ai = (n) => pkg.aios.find((x) => x.slot === at(n));
-  ok(String.fromCharCode(...r.bytes.subarray(0, 4)) === 'LDR5' && pkg.aios.length === 5, 'a program with analog or pulse pins is an LDR5 package with one entry per pin');
+  ok(String.fromCharCode(...r.bytes.subarray(0, 4)) === 'LDR6' && pkg.aios.length === 5 && pkg.aios.every((x) => x.source === 0 && x.index === 0), 'a program with analog or pulse pins is an LDR6 package with one entry per pin');
   ok(ai('Level').kind === 1 && ai('Valve').kind === 2 && ai('Flow').kind === 3 && ai('Buzz').kind === 4, 'each kind gets its code');
-  ok(ai('Flow').flags === (1 | (1 << 2) | 16) && ai('Flow').param === 200 && ai('Flow').pin === 4, 'pulse in: pull up, falling edge, invert and the filter are sent');
+  ok(ai('Flow').flags === (1 | (1 << 2) | 16) && ai('Flow').param === 200 && ai('Flow').number === 4, 'pulse in: pull up, falling edge, invert and the filter are sent');
   ok(ai('Buzz').param === 2500 && pkg.inits.some((x) => x.slot === at('Buzz') + 1 && x.value === 2500), 'pulse out: the frequency starts in Buzz.FREQ');
   ok(pkg.inits.some((x) => x.slot === at('Valve') && x.value === 500), 'analog out: the start value is an initial value');
   ok(slotMap(q).total >= at('Flow') + 3 && at('Buzz') !== at('Flow') + 1 && at('Buzz') !== at('Flow') + 2, 'pulse in takes three slots, pulse out two');
@@ -872,7 +872,6 @@ if (gpp.status === 0) {
 
 // ---- device tags and per-program timing ----
 {
-  const { DEV_BASE } = await import('../editor/js/model.js');
   const base = () => {
     const p = newProject(v3);
     const tg = (name, type, src) => ({ name, type, kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src });
@@ -889,8 +888,8 @@ if (gpp.status === 0) {
   ok(r.ok, 'project with device tags compiles: ' + JSON.stringify(r.errors));
   if (r.ok) {
     const pkg = parsePackage(r.bytes);
-    const devs = pkg.inputs.filter((i) => i.pin >= DEV_BASE);
-    ok(devs.length === 3 && devs.map((i) => i.pin - DEV_BASE).join() === '0,3,11', 'device tags are sent as pin 200 + source');
+    const devs = pkg.inputs.filter((i) => i.source === 2);
+    ok(devs.length === 3 && devs.map((i) => i.number).join() === '0,3,11', 'device tags are sent as source 2 with the source id as the number');
     ok(r.stats.inputs === pkg.inputs.length - 3, 'stats count only real inputs');
     if (exe) {
       const f = path.join(tmp, 'dev.hex'); fs.writeFileSync(f, toHex(r.bytes));
@@ -918,7 +917,7 @@ if (gpp.status === 0) {
 
 // ---- core 0 load (device source 13): see firmware/src/load_core.h ----
 {
-  const { DEV_BASE, DEVICE_SOURCES, CORE_LOAD_FW } = await import('../editor/js/model.js');
+  const { DEVICE_SOURCES, CORE_LOAD_FW } = await import('../editor/js/model.js');
   const s13 = DEVICE_SOURCES.find((s) => s.id === 13);
   ok(!!s13 && s13.type === 'INT', 'library core busy is device source 13, an INT');
   const p = newProject(v3);
@@ -926,8 +925,8 @@ if (gpp.status === 0) {
   const r = compileProject(p, v3);
   ok(r.ok, 'a project using library core busy compiles: ' + JSON.stringify(r.errors));
   if (r.ok) {
-    const got = parsePackage(r.bytes).inputs.filter((i) => i.pin === DEV_BASE + 13);
-    ok(got.length === 1, 'library core busy is sent as pin 213');
+    const got = parsePackage(r.bytes).inputs.filter((i) => i.source === 2 && i.number === 13);
+    ok(got.length === 1, 'library core busy is sent as device source 13');
   }
   // The firmware pieces. main.cpp is never compiled here, so check the source says what it must say.
   const main = fs.readFileSync(new URL('../firmware/src/main.cpp', import.meta.url), 'utf8');
@@ -946,7 +945,7 @@ if (gpp.status === 0) {
   const pm = newProject(v3);
   pm.tags.push({ name: 'MqConn', type: 'BOOL', kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src: 15 }, { name: 'MqErr', type: 'INT', kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src: 16 });
   const rm = compileProject(pm, v3);
-  ok(rm.ok && parsePackage(rm.bytes).inputs.filter((i) => i.pin === DEV_BASE + 15 || i.pin === DEV_BASE + 16).length === 2, 'MQTT status device tags compile and are sent as pins 215 and 216');
+  ok(rm.ok && parsePackage(rm.bytes).inputs.filter((i) => i.source === 2 && (i.number === 15 || i.number === 16)).length === 2, 'MQTT status device tags compile and are sent as device sources 15 and 16');
   ok(num(fw) >= num(MQTT_DEV_FW), `firmware ${fw} is at least MQTT_DEV_FW ${MQTT_DEV_FW}`);
   ok(/v\[15\] = mqtt_connected\(\)/.test(main) && /v\[16\] = mqtt_last_error\(\)/.test(main) && /v\[14\] = mqtt_ready\(\)/.test(main) && /v\[17\] = mqtt_sp_online\(\)/.test(main), 'the firmware fills MQTT sources 14 to 17');
   // The accounting itself. load_host.cpp checks itself and prints ok or FAIL per case.
@@ -1066,7 +1065,7 @@ if (gpp.status === 0) {
   const cr = compileProject(pj, xb);
   ok(cr.ok && cr.warnings.length === 0, 'a program on expander pins compiles: ' + JSON.stringify(cr.errors.concat(cr.warnings)));
   const pkg = parsePackage(cr.bytes);
-  ok(pkg.outputs.some((o) => o.pin === 64) && pkg.inputs.some((i) => i.pin === 79 + 16 && i.mode === 1 && i.invert === 1), 'expander pins go to the board by their number, with pull-up and invert');
+  ok(pkg.outputs.some((o) => o.source === 1 && o.index === 0 && o.number === 0) && pkg.inputs.some((i) => i.source === 1 && i.index === 1 && i.number === 15 && i.mode === 1 && i.invert === 1), 'expander pins are sent as library source with the expander and the channel, with pull-up and invert');
   const pj2 = JSON.parse(JSON.stringify(pj)); pj2.tags[0].kind = 'input';
   ok(compileProject(pj2, xb).errors.some((e) => /RELAY1 \(Relay\) is output only/.test(e.msg)), 'an output only pin cannot be an input, and the error names the pin');
   const pj3 = JSON.parse(JSON.stringify(pj)); pj3.tags[1].pin = 65; pj3.tags[1].kind = 'output'; pj3.tags.push({ name: 'Ex', type: 'BOOL', kind: 'input', pin: 65 + 0, pull: 'none' });
@@ -1600,7 +1599,7 @@ if (gpp.status === 0) {
     const scanTask = fw.slice(fw.indexOf('static void ladderTask'), fw.indexOf('// ---------- web API'));
     const before = scanTask.indexOf('lvm_apply_forces'), run = scanTask.indexOf('lvm_scan(&prog');
     const after = scanTask.indexOf('lvm_apply_forces', run);
-    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('ioWrite(prog.out'),
+    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('ioWrite(ioPin(prog.out'),
       'firmware: forces are applied after the inputs are read and again before the outputs are written');
     ok(/server\.on\("\/api\/force", HTTP_GET/.test(fw) && /server\.on\("\/api\/force", HTTP_POST/.test(fw), 'firmware: /api/force is served');
     ok(/loadStoredForces\(\);/.test(fw) && /LittleFS\.open\(FORCE_PATH, "w"\)/.test(fw), 'firmware: the force list is stored and read back, so it survives a power cycle');
@@ -1965,29 +1964,29 @@ if (gpp.status === 0) {
 
   const emptyProg = [{ mode: 'scan', intervalMs: 0, code: new Uint8Array(0) }];
 
-  // LDR4 round-trip: buildPackage with retains produces LDR4, parsePackage reads it back
+  // retains round-trip through buildPackage and parsePackage
   {
     const base = buildPackage({ scanMs: 10, nSlots: 8, inputs: [], outputs: [], inits: [], progs: emptyProg, libs: [], strings: new Uint8Array(0), retains: [2, 5, 7], retainPeriod: 30 });
-    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR4', 'buildPackage writes LDR4 magic when retains are present');
+    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR6', 'buildPackage writes LDR6 whatever it holds');
     const p = parsePackage(base);
     ok(p.retains.length === 3 && p.retains[0] === 2 && p.retains[1] === 5 && p.retains[2] === 7, 'parsePackage returns retain slot indices');
     ok(p.retainPeriod === 30, 'parsePackage returns retain period');
   }
 
-  // LDR3 when retainPeriod 0 and no retains: compiler passes retainPeriod 0 when no retained tags
+  // no retains and period 0
   {
     const base = buildPackage({ scanMs: 10, nSlots: 4, inputs: [], outputs: [], inits: [], progs: emptyProg, libs: [], strings: new Uint8Array(0), retains: [], retainPeriod: 0 });
-    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR3', 'no retains and period 0 produces LDR3');
+    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR6', 'no retains and period 0 is LDR6 too');
     const p = parsePackage(base);
-    ok(p.retains.length === 0 && p.retainPeriod === 0, 'parsed LDR3 has empty retains and zero period');
+    ok(p.retains.length === 0 && p.retainPeriod === 0, 'parsed package has empty retains and zero period');
   }
 
-  // LDR3 backward compat: an LDR3 package parses correctly with no retain data
+  // retains and period default to none
   {
     const base = buildPackage({ scanMs: 10, nSlots: 4, inputs: [], outputs: [], inits: [], progs: emptyProg, libs: [], strings: new Uint8Array(0) });
-    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR3', 'buildPackage writes LDR3 when no retains are given');
+    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR6', 'buildPackage writes LDR6 when no retains are given');
     const p = parsePackage(base);
-    ok(Array.isArray(p.retains) && p.retains.length === 0 && p.retainPeriod === 0, 'LDR3 package parses with empty retains and zero retainPeriod');
+    ok(Array.isArray(p.retains) && p.retains.length === 0 && p.retainPeriod === 0, 'a package without retains parses with empty retains and zero retainPeriod');
   }
 
   // Compiler: a retained tag's slot appears in the retain list
@@ -2052,10 +2051,10 @@ if (gpp.status === 0) {
     ok(/uint16_t retain\[LVM_MAX_RETAIN\]/.test(h), 'LvmProgram has retain slot array');
   }
 
-  // Firmware VM: accepts both LDR3 and LDR4
+  // Firmware VM: reads LDR6 only
   {
     const vm = fs.readFileSync(path.join(here, '../firmware/src/ladder_vm.cpp'), 'utf8');
-    ok(/isV4/.test(vm) && /isV3/.test(vm), 'ladder_vm.cpp accepts both LDR3 and LDR4');
+    ok(/"LDR6"/.test(vm) && !/isV4|isV3|isV5/.test(vm), 'ladder_vm.cpp reads LDR6 only');
     ok(/nRetain > LVM_MAX_RETAIN/.test(vm), 'firmware bounds-checks nRetain');
   }
 }
@@ -2431,7 +2430,7 @@ if (gpp.status === 0) {
   ok(withReq(['a1', 'a1']).errors.length > 0, 'requires: the same library twice is refused');
   ok(withReq([{ id: 'abc', version: '^1.0.0' }]).errors.length > 0, 'requires: a version must be a plain minimum');
   ok(withReq([{ id: 'abc', settings: { address: 'x' } }]).errors.length > 0, 'requires: settings must be numbers');
-  ok(withReq(Array.from({ length: 9 }, (_, i) => 'lib' + i)).errors.length > 0, 'requires: more than 8 is refused');
+  ok(withReq(Array.from({ length: 17 }, (_, i) => 'lib' + i)).errors.length > 0 && withReq(Array.from({ length: 16 }, (_, i) => 'lib' + i)).errors.length === 0, 'requires: more than 16 is refused');
 
   ok(versionAtLeast('1.2.0', '1.2') && versionAtLeast('1.10.0', '1.9.9') && !versionAtLeast('1.0.9', '1.1') && versionAtLeast('2', '1.9.9'), 'versionAtLeast compares as dotted numbers');
   const board = g.board;
@@ -2529,6 +2528,72 @@ if (gpp.status === 0) {
     ok(en.ok && (await en.json()).data.id === 'exio', 'store: GET /api/libstore/entry gives one library');
     ok((await fetch('http://localhost:9196/api/libstore/entry?id=nope')).status === 404 && (await fetch('http://localhost:9196/api/libstore/entry?id=..%2Fexio')).status === 404, 'store: a missing or path like id is 404');
   } finally { h.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// ---- LDR6 package, source and number for every pin, higher limits (ticket 6 of docs/library-pins-tickets.md) ----
+{
+  const { LIMITS, OLD_PACKAGE } = await import('../editor/js/package.js');
+  const hdr = fs.readFileSync(path.join(here, '../firmware/src/ladder_vm.h'), 'utf8');
+  const macro = (n) => +(hdr.match(new RegExp(`#define ${n}\\s+(\\d+)`)) || [])[1];
+  ok(macro('LVM_MAX_AIO') === LIMITS.aio && macro('LVM_MAX_IN') === LIMITS.inputs && macro('LVM_MAX_OUT') === LIMITS.outputs && macro('LVM_MAX_LIB') === LIMITS.libs && macro('LVM_MAX_DEV') === LIMITS.dev && macro('LVM_DT_SIZE') === LIMITS.slots && macro('LVM_MAX_INIT') === LIMITS.inits && macro('LVM_MAX_RETAIN') === LIMITS.retain, 'the compiler and the firmware have the same limits');
+  ok(LIMITS.aio === 128 && LIMITS.inputs === 256 && LIMITS.outputs === 256 && LIMITS.libs === 16 && LIMITS.dev === 32 && LIMITS.slots === 1024 && DT_SIZE === 1024, 'the limits are 128, 256, 256, 16, 32 and 1024');
+  // nothing is read from the size of a pin number any more
+  const old = ['EXP' + '_BASE', 'DEV' + '_BASE'];
+  const files = ['editor/js', 'firmware/src', 'helper', 'test', 'skills'].flatMap((d) => fs.readdirSync(path.join(here, '..', d), { recursive: true }).filter((f) => /\.(js|mjs|cpp|h|md)$/.test(f) && !/skilltext/.test(f)).map((f) => path.join(here, '..', d, f)));
+  const hits = files.filter((f) => old.some((o) => new RegExp(`\\b${o}\\b|LVM_${o}`).test(fs.readFileSync(f, 'utf8'))));
+  ok(hits.length === 0, 'no source file still mentions the old pin number ranges: ' + hits.join(', '));
+  const mainSrc = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(!/LvmProgram np;/.test(mainSrc) && /malloc\(sizeof\(LvmProgram\)\)/.test(mainSrc), 'loadProgram keeps the new program on the heap, not the stack');
+
+  // older formats are refused, in the editor and in the firmware
+  const base = (extra = {}) => buildPackage({ scanMs: 10, nSlots: 4, inputs: [], outputs: [], inits: [], progs: [{ mode: 'scan', intervalMs: 0, code: new Uint8Array(0) }], ...extra });
+  for (const m of ['LDR3', 'LDR4', 'LDR5']) {
+    const b = base().slice(); b.set([...m].map((c) => c.charCodeAt(0)), 0); b[4] = +m[3];
+    let msg = ''; try { parsePackage(b); } catch (e) { msg = e.message; }
+    ok(msg === OLD_PACKAGE && msg === 'This program is from an older espLadder. Download it again.', `${m} is refused with the plain message`);
+  }
+  // one entry of each source round-trips
+  const pk = base({ nSlots: 20,
+    inputs: [{ bit: 1, source: 0, index: 0, number: 4, mode: 1, invert: 1 }, { bit: 2, source: 1, index: 3, number: 1000, mode: 0, invert: 0, range: 2, flags: 5 }, { bit: 3, source: 2, index: 0, number: 13, mode: 0, invert: 0 }],
+    outputs: [{ bit: 5, source: 1, index: 15, number: 65535, mode: 0, invert: 1 }],
+    aios: [{ slot: 8, source: 0, index: 0, number: 36, kind: 1, flags: 0, range: 0, param: 0 }] });
+  const pp = parsePackage(pk);
+  ok(pp.inputs[1].source === 1 && pp.inputs[1].index === 3 && pp.inputs[1].number === 1000 && pp.inputs[1].range === 2 && pp.inputs[1].flags === 5 && pp.inputs[2].source === 2 && pp.outputs[0].number === 65535 && pp.outputs[0].index === 15 && pp.aios[0].number === 36, 'source, index, number, range and flags survive a round trip');
+
+  if (exe) {
+    const run = (name, bytes, vec = '1 10\n') => {
+      fs.writeFileSync(path.join(tmp, name + '.hex'), toHex(bytes)); fs.writeFileSync(path.join(tmp, name + '.vec'), vec);
+      return spawnSync(exe, [path.join(tmp, name + '.hex'), path.join(tmp, name + '.vec')], { encoding: 'utf8' }).stdout.trim();
+    };
+    ok(run('one', pk).startsWith('0 '), 'the firmware parser accepts one pin of each source: ' + run('one', pk).slice(0, 40));
+    for (const m of ['LDR3', 'LDR4', 'LDR5']) { const b = base().slice(); b.set([...m].map((c) => c.charCodeAt(0)), 0); b[4] = +m[3]; ok(run('old' + m, b) === 'PARSE_ERR 11', `the firmware refuses ${m} with error 11`); }
+    // a program at every limit
+    const full = (grow = {}) => {
+      const L = { aio: LIMITS.aio, inputs: LIMITS.inputs, outputs: LIMITS.outputs, libs: LIMITS.libs, dev: LIMITS.dev, ...grow };
+      return base({ nSlots: 1024,
+        inputs: [...Array.from({ length: L.inputs }, (_, i) => ({ bit: i, source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 2 ? 100 + i : i % 60, mode: i % 3, invert: i & 1 })), ...Array.from({ length: L.dev }, (_, i) => ({ bit: 300 + i, source: 2, index: 0, number: i, mode: 0, invert: 0 }))],
+        outputs: Array.from({ length: L.outputs }, (_, i) => ({ bit: 400 + (i % 500), source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 2 ? i : i % 60, mode: 0, invert: i & 1 })),
+        aios: Array.from({ length: L.aio }, (_, i) => ({ slot: 700 + i, source: 0, index: 0, number: i % 60, kind: 1 + (i % 2), flags: 0, range: 0, param: 0 })),
+        libs: Array.from({ length: L.libs }, () => ({ name: 'fake', hash: 0, args: [] })),
+        inits: Array.from({ length: LIMITS.inits }, (_, i) => ({ slot: i, value: i })) });
+    };
+    const fp = full();
+    ok(parsePackage(fp).inputs.length === LIMITS.inputs + LIMITS.dev && parsePackage(fp).aios.length === LIMITS.aio && parsePackage(fp).libs.length === LIMITS.libs, 'the editor reads a program at every limit');
+    const out = run('full', fp);
+    ok(out.startsWith('0 1 2 3') && !/PARSE_ERR/.test(out), 'the firmware loads a program at every limit and runs a scan: ' + out.slice(0, 40));
+    ok(run('over1', full({ aio: LIMITS.aio + 1 })) === 'PARSE_ERR 6', 'one analog or pulse pin too many is refused');
+    ok(run('over2', full({ inputs: LIMITS.inputs + 1 })) === 'PARSE_ERR 6', 'one digital input too many is refused');
+    ok(run('over3', full({ outputs: LIMITS.outputs + 1 })) === 'PARSE_ERR 6', 'one digital output too many is refused');
+    ok(run('over4', full({ dev: LIMITS.dev + 1 })) === 'PARSE_ERR 6', 'one device tag too many is refused');
+    ok(/PARSE_ERR/.test(run('over5', full({ libs: LIMITS.libs + 1 }))), 'one library too many is refused');
+  }
+  // the compiler refuses what does not fit
+  const pd = newProject(v3);
+  for (let i = 0; i < LIMITS.dev + 1; i++) pd.tags.push({ name: `D${i}`, type: 'INT', kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src: 0 });
+  ok(compileProject(pd, v3).errors.some((e) => /At most 32 device tags/.test(e.msg)), 'the compiler refuses more device tags than fit');
+  // the library glue starts as many drivers as there are library places
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  ok(generateGlue(newProject(v3)).cpp.match(/g_drv\[LVM_MAX_LIB\] = \{([^}]*)\}/)?.[1].split(',').length === LIMITS.libs, 'the library glue lists as many starting drivers as the library limit');
 }
 
 console.log(`${passes} passed, ${fails} failed`);

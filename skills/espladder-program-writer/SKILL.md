@@ -52,7 +52,7 @@ Everything is a named tag. Never write addresses like I:0/0 or B3:0/0.
 - `desc`: one short plain sentence. Always fill it.
 - TIMER: `preset` in milliseconds. COUNTER: `preset` is the count. INT and REAL: `init` is the start value (omit for 0). TIMER and COUNTER may add `acc` for a start accumulator (rare).
 - Members: TIMER has `PRE ACC EN TT DN`, COUNTER has `PRE ACC CU CD DN OV UN`, a `pulseIn` tag `FREQ WIDTH`, a `pulseOut` tag `FREQ`. Write them as `Name.MEMBER`. `.EN .TT .DN .CU .CD .OV .UN` are bits (usable in contacts). `.PRE` and `.ACC` are numbers (usable in compare and math).
-- Data table limit: 1024 slots. BOOL, INT and REAL use 1, TIMER 5, COUNTER 7, a `pulseIn` tag 3, a `pulseOut` tag 2. At most 16 analog and pulse tags with a pin.
+- Data table limit: 1024 slots. BOOL, INT and REAL use 1, TIMER 5, COUNTER 7, a `pulseIn` tag 3, a `pulseOut` tag 2. At most 128 analog and pulse tags, 256 digital inputs and 256 digital outputs with a pin.
 - Device tags (`kind: "device"`, `src` 0 to 12) report board facts such as scan time, WiFi signal or uptime. Only add them if the user asks for such a value. Source ids: 0 scan us, 1 scan max us, 2 scan avg us, 3 overrun (BOOL), 4 overrun count, 5 free heap, 6 lowest heap, 7 uptime s, 8 WiFi dBm, 9 WiFi connected (BOOL), 10 restart reason, 11 chip temp C (REAL), 12 battery V (REAL, only boards whose definition has `battery`). The tag type must match the source type. They are read only.
 
 ### Pin rules (the editor refuses a project that breaks them)

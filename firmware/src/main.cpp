@@ -25,7 +25,7 @@
 #include "embedded_program.h"  // empty unless the editor exported a project or built a binary
 #include "lib_glue.h"  // generated: which libraries this firmware contains (LIB_JSON)
 
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.5.0"
 #define PROGRAM_PATH "/program.ldr"
 #define FORCE_PATH "/forces.txt"
 #define PROJECT_PATH "/project.bin"  // the editor's project file, see "stored project" below
@@ -152,20 +152,23 @@ static void expSetup() {
   exps.setup(EXP_DEFS, BOARD_EXP_COUNT);
 }
 #endif
-static void ioMode(uint8_t pin, int mode) {  // mode: 0 input, 1 input pull-up, 2 input pull-down, 3 output
+// A pin entry of the program (ladder_vm.h): source 0 is a GPIO. Source 1 is, until the built-in expanders are removed, a
+// pin on expander `index`; it is numbered here the way expander_core.h numbers its pins.
+static inline int ioPin(uint8_t source, uint8_t index, uint16_t number) { return source == LVM_SRC_LIB ? EXP_PIN_BASE + 16 * index + number : number; }
+static void ioMode(int pin, int mode) {  // mode: 0 input, 1 input pull-up, 2 input pull-down, 3 output
 #if BOARD_EXP_COUNT
   if (expIsPin(pin)) { exps.mode(pin, mode != 3, mode == 1); return; }
 #endif
   if (expIsPin(pin)) return;
   pinMode(pin, mode == 3 ? OUTPUT : mode == 1 ? INPUT_PULLUP : mode == 2 ? INPUT_PULLDOWN : INPUT);
 }
-static inline int ioRead(uint8_t pin) {
+static inline int ioRead(int pin) {
 #if BOARD_EXP_COUNT
   if (expIsPin(pin)) return exps.get(pin) ? 1 : 0;
 #endif
   return expIsPin(pin) ? 0 : digitalRead(pin);
 }
-static inline void ioWrite(uint8_t pin, int v) {
+static inline void ioWrite(int pin, int v) {
 #if BOARD_EXP_COUNT
   if (expIsPin(pin)) { exps.set(pin, v != 0); return; }
 #endif
@@ -185,18 +188,18 @@ static void ioModes() {  // the program's pins, then the expanders get their dir
 #if BOARD_EXP_COUNT
   exps.reset();
 #endif
-  for (int i = 0; i < prog.nIn; i++) ioMode(prog.in[i].pin, prog.in[i].mode == 1 ? 1 : prog.in[i].mode == 2 ? 2 : 0);
-  for (int i = 0; i < prog.nOut; i++) ioMode(prog.out[i].pin, 3);
+  for (int i = 0; i < prog.nIn; i++) ioMode(ioPin(prog.in[i].source, prog.in[i].index, prog.in[i].number), prog.in[i].mode == 1 ? 1 : prog.in[i].mode == 2 ? 2 : 0);
+  for (int i = 0; i < prog.nOut; i++) ioMode(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), 3);
 }
 static void outputsOff() {
-  for (int i = 0; i < prog.nOut; i++) ioWrite(prog.out[i].pin, prog.out[i].invert ? 1 : 0);
+  for (int i = 0; i < prog.nOut; i++) ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), prog.out[i].invert ? 1 : 0);
   ioFlushExpanders();
   aio_off(&prog);
 }
 static void applyIo() {
   ioModes();
 #if BOARD_EXP_COUNT
-  for (int i = 0; i < prog.nOut; i++) ioWrite(prog.out[i].pin, prog.out[i].invert ? 1 : 0);
+  for (int i = 0; i < prog.nOut; i++) ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), prog.out[i].invert ? 1 : 0);
   exps.begin(wireBus);
 #endif
   outputsOff();
@@ -205,9 +208,12 @@ static void applyIo() {
 // ---------- program load/save ----------
 
 static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep = false) {
-  LvmProgram np;
-  int e = lvm_parse(buf, len, &np);
-  if (e) return e;
+  // An LvmProgram is far too big for a task's stack, so the new program is parsed into the heap and moved into `prog`.
+  LvmProgram* npp = (LvmProgram*)malloc(sizeof(LvmProgram));
+  if (!npp) return LVM_E_MEM;
+  int e = lvm_parse(buf, len, npp);
+  if (e) { free(npp); return e; }
+  LvmProgram& np = *npp;
   xSemaphoreTake(progLock, portMAX_DELAY);
   int oldSlots = progValid ? prog.nSlots : 0;
   bool bumpless = keep && progValid;
@@ -215,8 +221,8 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
     if (bumpless) {  // outputs the new program no longer drives go off, the others keep their state
       for (int i = 0; i < prog.nOut; i++) {
         bool still = false;
-        for (int j = 0; j < np.nOut; j++) if (np.out[j].pin == prog.out[i].pin) still = true;
-        if (!still) ioWrite(prog.out[i].pin, prog.out[i].invert ? 1 : 0);
+        for (int j = 0; j < np.nOut; j++) if (np.out[j].source == prog.out[i].source && np.out[j].index == prog.out[i].index && np.out[j].number == prog.out[i].number) still = true;
+        if (!still) ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), prog.out[i].invert ? 1 : 0);
       }
       ioFlushExpanders();
     } else outputsOff();
@@ -224,8 +230,9 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
     lvm_free(&prog); progValid = false;
   }
   int le = lvm_libs_attach(&np);  // creates the library objects, refuses a library this firmware lacks or that differs
-  if (le) { lvm_free(&np); running = false; xSemaphoreGive(progLock); return le; }
+  if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGive(progLock); return le; }
   prog = np;
+  free(npp);  // the code buffer now belongs to `prog`
   progValid = true;
   if (bumpless) {
     lvm_keep(&prog, dt, &rt, oldSlots);  // online edit: values, timers and start-once flag survive
@@ -394,7 +401,7 @@ static void ladderTask(void*) {
       xSemaphoreTake(progLock, portMAX_DELAY);
       ioReadExpanders();
       for (int i = 0; i < prog.nIn; i++) {
-        int v = ioRead(prog.in[i].pin);
+        int v = ioRead(ioPin(prog.in[i].source, prog.in[i].index, prog.in[i].number));
         dt[prog.in[i].slot] = (prog.in[i].invert ? !v : v) ? 1 : 0;
       }
       aio_read(&prog, dt);
@@ -403,7 +410,7 @@ static void ladderTask(void*) {
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced outputs reach the pins
       for (int i = 0; i < prog.nOut; i++) {
         int v = dt[prog.out[i].slot] ? 1 : 0;
-        ioWrite(prog.out[i].pin, (prog.out[i].invert ? !v : v) ? 1 : 0);
+        ioWrite(ioPin(prog.out[i].source, prog.out[i].index, prog.out[i].number), (prog.out[i].invert ? !v : v) ? 1 : 0);
       }
       ioFlushExpanders();
       aio_write(&prog, dt);
@@ -972,7 +979,7 @@ static void serialWifiLine(String line) {
 //   ESPLADDER-PROG BEGIN <length> <name as hex, or ->   -> READY (the buffer is allocated)
 //   ESPLADDER-PROG DATA <offset> <hex>                  -> ACK <bytes so far> (a repeated chunk is acknowledged, not added twice)
 //   ESPLADDER-PROG END                                  -> OK <crc> after the program is loaded and saved, or ERR <why>
-// ERR is a word (size, memory, format, order, short, none) or the number loadProgram returned (9 or 10 are library errors).
+// ERR is a word (size, memory, format, order, short, none) or the number loadProgram returned (9 or 10 are library errors, 11 an older program format).
 // One chunk per line and an ACK before the next keeps the 256 byte serial buffer from overflowing while loop() is busy.
 // A transfer that goes quiet for 10 s is dropped. editor/js/usbprog.js is the sender. Unlike a WiFi download it does
 // not store the project copy, the MQTT map or forces (those are HTTP routes).
@@ -1402,7 +1409,7 @@ static void statusLed() {
   static int lastKey = -1;
   if (millis() - last < 100) return;
   last = millis();
-  if (progValid) for (int i = 0; i < prog.nOut; i++) if (prog.out[i].pin == pin) { lastKey = -1; return; }
+  if (progValid) for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD && prog.out[i].number == pin) { lastKey = -1; return; }
   if (progValid && aio_uses_pin(&prog, pin)) { lastKey = -1; return; }
   bool blink = (millis() / 500) & 1;
   int key = !progValid ? 0 : running ? ((forcesOn && nForces) ? 3 : 1) : (blink ? 2 : 4);
