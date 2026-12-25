@@ -1,4 +1,4 @@
-// espLadder runtime. Core 1: scan task. Core 0: web server. OLED status in loop().
+// espLadder runtime. Core 1: scan task. Core 0: web server.
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
@@ -10,17 +10,21 @@
 #include <esp_system.h>
 #include <esp_freertos_hooks.h>
 #include "board.h"
-#if BOARD_HAS_OLED
-#include <U8g2lib.h>
+#if BOARD_NET_ETH
+#include <ETH.h>
 #endif
+#include <Wire.h>
 #include "ladder_vm.h"
+#include "pinrt_core.h"
+#include "retain_core.h"
+#include "ioext.h"
 #include "mqtt.h"
 #include "trend_core.h"
 #include "load_core.h"
 #include "embedded_program.h"  // empty unless the editor exported a project or built a binary
 #include "lib_glue.h"  // generated: which libraries this firmware contains (LIB_JSON)
 
-#define FW_VERSION "0.2.28"
+#define FW_VERSION "0.5.0"
 #define PROGRAM_PATH "/program.ldr"
 #define FORCE_PATH "/forces.txt"
 #define PROJECT_PATH "/project.bin"  // the editor's project file, see "stored project" below
@@ -46,6 +50,10 @@ static WebServer server(80);
 static char devName[24] = "espLadder";  // espLadder-xxxxxx (last 3 MAC bytes), set in startNetwork()
 static Preferences prefs;
 static bool apMode = false;
+static bool netUp = false;     // a network interface was started (the board definition lists one), so the web server runs
+#if BOARD_NET_ETH
+static volatile bool ethUp = false;  // wired Ethernet has an address
+#endif
 static String apName;
 static DNSServer dnsServer;    // answers every name with the board's own address while its own network is up
 static bool dnsOn = false;
@@ -65,7 +73,7 @@ static void applyForcesNow();  // defined with the other force helpers below, us
 // Retain: tag values saved to NVS ("retain" namespace, key = slot as decimal string) every retainPeriodS.
 // loadRetain() restores them on boot; clearRetain() wipes the namespace on a full download;
 // saveRetain() runs from loop() periodically.
-static uint32_t retainLastSave = 0;
+static RetainGate retainGate;
 static void loadRetain() {  // call from within progLock on boot
   if (!prog.nRetain || !prog.retainPeriodS) return;
   Preferences rp;
@@ -75,29 +83,24 @@ static void loadRetain() {  // call from within progLock on boot
     if (s < LVM_DT_SIZE) { char key[8]; itoa(s, key, 10); if (rp.isKey(key)) dt[s] = rp.getInt(key, dt[s]); }
   }
   rp.end();
+  retainGate.prime(&prog, dt);  // what was just restored is what flash holds
 }
 static void clearRetain() {  // call outside progLock on a full download
   Preferences rp; rp.begin("retain", false); rp.clear(); rp.end();
-  retainLastSave = millis();
+  retainGate.reset(millis());
 }
-static void saveRetain() {  // call from loop(); copies values under lock, writes NVS without lock
+static void saveRetain() {  // call from loop(); picks the values under lock, writes NVS without lock (retain_core.h says which and when)
   if (!progValid || !prog.nRetain || !prog.retainPeriodS) return;
-  if ((uint32_t)(millis() - retainLastSave) < (uint32_t)prog.retainPeriodS * 1000) return;
-  retainLastSave = millis();
-  int32_t vals[LVM_MAX_RETAIN]; uint16_t slots[LVM_MAX_RETAIN]; uint16_t n;
+  int32_t vals[LVM_MAX_RETAIN]; uint16_t slots[LVM_MAX_RETAIN]; uint16_t idx[LVM_MAX_RETAIN]; int n;
   xSemaphoreTake(progLock, portMAX_DELAY);
-  n = prog.nRetain;
-  for (int i = 0; i < n; i++) { slots[i] = prog.retain[i]; vals[i] = dt[slots[i]]; }
+  n = retainGate.due(&prog, dt, millis(), idx);
+  for (int i = 0; i < n; i++) { slots[i] = prog.retain[idx[i]]; vals[i] = dt[slots[i]]; }
   xSemaphoreGive(progLock);
+  if (!n) return;
   Preferences rp; rp.begin("retain", false);
   for (int i = 0; i < n; i++) { char key[8]; itoa(slots[i], key, 10); rp.putInt(key, vals[i]); }
   rp.end();
 }
-
-// not static: the generated library glue draws on it when a program uses the OLED library
-#if BOARD_HAS_OLED
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
-#endif
 
 // ---------- helpers ----------
 static int hexVal(char c) {
@@ -127,54 +130,141 @@ static String bytesToHex(const uint8_t* b, size_t n) {
 }
 
 // ---------- I/O ----------
+// A pin entry of the program is a GPIO of the board (source 0) or a pin a library supplies (source 1), see ladder_vm.h.
+// Library pins are read once before a scan and written once after it, a chip at a time (pinrt_core.h), not one pin at a time.
+// espLadder owns the I2C bus and hands it to the libraries: they never start Wire themselves.
+// Two I2C buses at most (one on the ESP32-C3 and C6: SOC_I2C_NUM), 400 kHz, a 10 ms timeout, and one lock per bus held for one
+// transfer at a time, so the scan and the background retry of a lost chip never mix two transfers on the wires.
+#ifndef SOC_I2C_NUM
+  #define SOC_I2C_NUM 1
+#endif
+#if SOC_I2C_NUM > 1
+  #define PIN_BUSES 2
+  #define WIRE_SECOND (&Wire1)
+#else
+  #define PIN_BUSES 1
+  #define WIRE_SECOND (&Wire)   // never used: only one bus
+#endif
+struct WireBus : PinBus {
+  TwoWire* w = nullptr; SemaphoreHandle_t lock = nullptr;
+  int sda = -1, scl = -1; bool used = false;
+  bool write(uint8_t addr, const uint8_t* buf, uint8_t n) override {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    w->beginTransmission(addr); w->write(buf, n); bool ok = w->endTransmission() == 0;
+    xSemaphoreGive(lock);
+    return ok;
+  }
+  bool read(uint8_t addr, int reg, uint8_t* buf, uint8_t n) override {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool ok = true;
+    if (reg >= 0) { w->beginTransmission(addr); w->write((uint8_t)reg); ok = w->endTransmission(false) == 0; }
+    if (ok) ok = w->requestFrom((int)addr, (int)n) == n;
+    if (ok) for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)w->read();
+    xSemaphoreGive(lock);
+    return ok;
+  }
+};
+static WireBus wireBus[2];
+static PinBus* busFor(const PinWiring& w) {  // the bus a library is wired to: the same two wires are one bus, started when first asked for
+  if (w.sda < 0 || w.scl < 0) return nullptr;
+  for (int i = 0; i < PIN_BUSES; i++) if (wireBus[i].sda == w.sda && wireBus[i].scl == w.scl) { wireBus[i].used = true; return &wireBus[i]; }
+  for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used) {   // a free bus: start it on these wires
+    WireBus& b = wireBus[i];
+    if (!b.lock) b.lock = xSemaphoreCreateMutex();
+    b.w = i == 0 ? &Wire : WIRE_SECOND;
+    if (b.sda >= 0) b.w->end();
+    b.w->begin(w.sda, w.scl); b.w->setClock(400000); b.w->setTimeOut(10);
+    b.sda = w.sda; b.scl = w.scl; b.used = true;
+    return &b;
+  }
+  return nullptr;   // the editor refuses a project that needs more buses than the chip has
+}
+static PinRuntime pinrt;
+static SemaphoreHandle_t pinLock;   // a program load and the background retry of a lost chip never touch the library objects together
+static void pinsBind() {  // after the libraries of the program are attached
+  for (int i = 0; i < PIN_BUSES; i++) wireBus[i].used = false;
+  for (int i = 0; i < prog.nLib; i++) {
+    PinWiring w;
+    PinLib* pl = lvm_pinlib(i, &w);
+    pinrt.bind(i, pl, pl ? busFor(w) : nullptr, w.background);
+  }
+  for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used && wireBus[i].sda >= 0) { wireBus[i].w->end(); wireBus[i].sda = wireBus[i].scl = -1; }  // no library uses it any more
+}
+static inline bool ioHolds(const LvmInput& e) { return e.source != LVM_SRC_LIB || pinrt.holds(e.index, e.number); }  // false: a retained input of a lost chip keeps its tag value
+static inline int ioRead(const LvmInput& e) { return e.source == LVM_SRC_LIB ? (pinrt.get(e.index, e.number) ? 1 : 0) : digitalRead(e.number); }
+static inline void ioWrite(const LvmOutput& e, int v) {
+  if (e.source == LVM_SRC_LIB) pinrt.put(e.index, e.number, v != 0);
+  else digitalWrite(e.number, v ? HIGH : LOW);
+}
+static void ioModes(bool keepOutputs) {  // the program's pins: GPIO modes now, library pins when they are started
+  for (int i = 0; i < prog.nIn; i++) if (prog.in[i].source == LVM_SRC_BOARD) {
+    int m = prog.in[i].mode;
+    pinMode(prog.in[i].number, m == 1 ? INPUT_PULLUP : m == 2 ? INPUT_PULLDOWN : INPUT);
+  }
+  for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) pinMode(prog.out[i].number, OUTPUT);
+  pinrt.configure(&prog, keepOutputs);
+}
 static void outputsOff() {
-  for (int i = 0; i < prog.nOut; i++) digitalWrite(prog.out[i].pin, prog.out[i].invert ? HIGH : LOW);
+  for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
+  xSemaphoreTakeRecursive(pinLock, portMAX_DELAY);   // a background chip is written by its own task: not at the same time
+  pinrt.outputsOff(&prog);
+  xSemaphoreGiveRecursive(pinLock);
+  aio_off(&prog);
 }
 static void applyIo() {
-  for (int i = 0; i < prog.nIn; i++)
-    pinMode(prog.in[i].pin, prog.in[i].mode == 1 ? INPUT_PULLUP : prog.in[i].mode == 2 ? INPUT_PULLDOWN : INPUT);
-  for (int i = 0; i < prog.nOut; i++) pinMode(prog.out[i].pin, OUTPUT);
+  ioModes(false);
+  for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
+  pinrt.startAll();  // each chip: outputs off first, then enabled
   outputsOff();
 }
 
 // ---------- program load/save ----------
-static char statusLine[40] = "";
-const char* lib_status_line() { return statusLine; }  // used by OLED_STATUS
 
 static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep = false) {
-  LvmProgram np;
-  int e = lvm_parse(buf, len, &np);
-  if (e) return e;
+  // An LvmProgram is far too big for a task's stack, so the new program is parsed into the heap and moved into `prog`.
+  LvmProgram* npp = (LvmProgram*)malloc(sizeof(LvmProgram));
+  if (!npp) return LVM_E_MEM;
+  int e = lvm_parse(buf, len, npp);
+  if (e) { free(npp); return e; }
+  LvmProgram& np = *npp;
   xSemaphoreTake(progLock, portMAX_DELAY);
+  xSemaphoreTakeRecursive(pinLock, portMAX_DELAY);
   int oldSlots = progValid ? prog.nSlots : 0;
   bool bumpless = keep && progValid;
   if (progValid) {
-    if (bumpless) {  // outputs the new program no longer drives go off, the others keep their state
-      for (int i = 0; i < prog.nOut; i++) {
+    if (bumpless) {  // GPIO outputs the new program no longer drives go off, the others keep their state
+      for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) {
         bool still = false;
-        for (int j = 0; j < np.nOut; j++) if (np.out[j].pin == prog.out[i].pin) still = true;
-        if (!still) digitalWrite(prog.out[i].pin, prog.out[i].invert ? HIGH : LOW);
+        for (int j = 0; j < np.nOut; j++) if (np.out[j].source == LVM_SRC_BOARD && np.out[j].number == prog.out[i].number) still = true;
+        if (!still) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
       }
     } else outputsOff();
+    pinrt.save(&prog);  // library pins: what an online edit must not lose (the same rule, in pinrt.configure)
+    aio_end();  // analog and pulse pins of the old program: interrupts and PWM released
     lvm_free(&prog); progValid = false;
   }
+  pinrt.unbindAll();  // the library objects are made again below
   int le = lvm_libs_attach(&np);  // creates the library objects, refuses a library this firmware lacks or that differs
-  if (le) { lvm_free(&np); running = false; xSemaphoreGive(progLock); return le; }
+  if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGiveRecursive(pinLock); xSemaphoreGive(progLock); return le; }
   prog = np;
+  free(npp);  // the code buffer now belongs to `prog`
+  retainGate.forget();
   progValid = true;
+  pinsBind();
   if (bumpless) {
     lvm_keep(&prog, dt, &rt, oldSlots);  // online edit: values, timers and start-once flag survive
-    for (int i = 0; i < prog.nIn; i++)
-      pinMode(prog.in[i].pin, prog.in[i].mode == 1 ? INPUT_PULLUP : prog.in[i].mode == 2 ? INPUT_PULLDOWN : INPUT);
-    for (int i = 0; i < prog.nOut; i++) pinMode(prog.out[i].pin, OUTPUT);  // no write, the next scan sets them
+    ioModes(true);  // GPIO: no write, the next scan sets them. Library chips are set up again with the levels they had
+    pinrt.startAll();
   } else {
     lvm_reset(&prog, dt, &rt);  // a normal download clears the data table and applies initial values
     if (!persist) loadRetain();  // boot from LittleFS: restore saved values over the inits
     applyIo();
     scanCount = 0; scanMaxUs = 0; scanAvgUs = 0; overrunCount = 0; overrunNow = false;
   }
+  aio_begin(&prog, dt);  // after the data table is set: a kept pulse count carries on
   progCrc = lvm_crc32(buf, len - 4);
   applyForcesNow();  // a download must not leave a forced slot showing the program's value
+  xSemaphoreGiveRecursive(pinLock);
   xSemaphoreGive(progLock);
   if (persist) {
     if (!bumpless) clearRetain();  // new slot layout: wipe stale NVS data
@@ -207,13 +297,17 @@ static void setRun(bool on) {
 // ---------- device tags ----------
 // Tags of kind "device" (editor: DEVICE_SOURCES) are kept up to date here. Source ids match editor/js/model.js.
 static int32_t floatBits(float f) { int32_t v; memcpy(&v, &f, 4); return v; }
-#ifdef BOARD_HELTEC_V3
-static float readBatteryV() {  // Heltec V3: battery divider on GPIO1, enabled by pulling GPIO37 low
-  pinMode(37, OUTPUT); digitalWrite(37, LOW); delayMicroseconds(200);
+#ifdef BATTERY_PIN
+static float readBatteryV() {  // board definition "battery": a divider on BATTERY_PIN, switched on by BATTERY_EN_PIN if it has one
+#ifdef BATTERY_EN_PIN
+  pinMode(BATTERY_EN_PIN, OUTPUT); digitalWrite(BATTERY_EN_PIN, BATTERY_EN_LEVEL); delayMicroseconds(200);
+#endif
   analogReadResolution(12);
-  uint32_t mv = analogReadMilliVolts(1);
-  digitalWrite(37, HIGH);
-  return mv * 4.9f / 1000.0f;
+  uint32_t mv = analogReadMilliVolts(BATTERY_PIN);
+#ifdef BATTERY_EN_PIN
+  digitalWrite(BATTERY_EN_PIN, !BATTERY_EN_LEVEL);
+#endif
+  return mv * BATTERY_RATIO / 1000.0f;
 }
 #endif
 // Core 0 load, source 13: see load_core.h for what it measures and why. 100 us is the cutoff between "the idle
@@ -231,17 +325,28 @@ static void updateSlowDevTags() {
   int32_t v[18] = {0};
   bool want[18] = {false};
   for (int i = 0; i < prog.nDev; i++) if (prog.dev[i].src < 18) want[prog.dev[i].src] = true;
+#if BOARD_NET_WIFI
   bool wifi = !apMode && WiFi.status() == WL_CONNECTED;
+#else
+  bool wifi = false;
+#endif
   v[5] = ESP.getFreeHeap(); v[6] = ESP.getMinFreeHeap(); v[7] = millis() / 1000;
-  v[8] = wifi ? WiFi.RSSI() : 0; v[9] = wifi ? 1 : 0; v[10] = (int)esp_reset_reason();
+#if BOARD_NET_WIFI
+  v[8] = wifi ? WiFi.RSSI() : 0;
+#endif
+  v[9] = wifi ? 1 : 0; v[10] = (int)esp_reset_reason();
   if (want[11]) v[11] = floatBits(temperatureRead());
-#ifdef BOARD_HELTEC_V3
+#ifdef BATTERY_PIN
   if (want[12]) v[12] = floatBits(readBatteryV());
 #endif
   v[13] = core0.read((uint32_t)micros());  // always, so its window keeps a steady one second whether or not a tag reads it
   v[14] = mqtt_ready() ? 1 : 0; v[15] = mqtt_connected() ? 1 : 0; v[16] = mqtt_last_error(); v[17] = mqtt_sp_online() ? 1 : 0;
   xSemaphoreTake(progLock, portMAX_DELAY);
-  for (int i = 0; i < prog.nDev; i++) if (prog.dev[i].src >= 5 && prog.dev[i].src < 18) dt[prog.dev[i].slot] = v[prog.dev[i].src];
+  for (int i = 0; i < prog.nDev; i++) {
+    uint16_t src = prog.dev[i].src;
+    if (src >= 5 && src < 18) dt[prog.dev[i].slot] = v[src];
+    else if (src >= DEV_LIB_BASE && src < DEV_LIB_BASE + LVM_MAX_LIB) dt[prog.dev[i].slot] = pinrt.answering(src - DEV_LIB_BASE) ? 1 : 0;   // "<library> answering"
+  }
   xSemaphoreGive(progLock);
 }
 
@@ -303,6 +408,25 @@ static void loadStoredForces() {
 }
 
 // ---------- scan task (core 1) ----------
+// A lost library chip is tried again here, once a second, apart from the scan (pinrt_core.h). Its changes also go to USB as
+// "ESPLADDER-IO LOST <library number>" and "ESPLADDER-IO BACK <library number>"; the editor words them for the Console.
+static void pinTask(void*) {
+  uint16_t shown = 0;
+  for (;;) {
+    xSemaphoreTakeRecursive(pinLock, portMAX_DELAY);
+    bool did = pinrt.bgStep(millis());   // chips that are read and written here, not in the scan ("scan": "background")
+    pinrt.retry(millis());
+    xSemaphoreGiveRecursive(pinLock);
+    while (shown != pinrt.evSeq) {
+      uint16_t behind = (uint16_t)(pinrt.evSeq - shown);
+      if (behind > PIN_EVENTS) shown = (uint16_t)(pinrt.evSeq - PIN_EVENTS);
+      const PinEvt& e = pinrt.ev[shown % PIN_EVENTS];
+      Serial.printf("ESPLADDER-IO %s %d\n", e.kind == PEV_LOST ? "LOST" : "BACK", (int)e.inst);
+      shown++;
+    }
+    vTaskDelay(pdMS_TO_TICKS(did ? 2 : 100));
+  }
+}
 static void ladderTask(void*) {
   TickType_t last = xTaskGetTickCount();
   uint32_t lastMs = millis();
@@ -314,17 +438,25 @@ static void ladderTask(void*) {
       lastMs = nowMs;
       if (elapsed > 1000) elapsed = prog.scanMs;  // first scan after a stop
       xSemaphoreTake(progLock, portMAX_DELAY);
+      pinrt.clock(nowMs);
+      pinrt.readAll();
       for (int i = 0; i < prog.nIn; i++) {
-        int v = digitalRead(prog.in[i].pin);
+        if (!ioHolds(prog.in[i])) continue;
+        int v = ioRead(prog.in[i]);
         dt[prog.in[i].slot] = (prog.in[i].invert ? !v : v) ? 1 : 0;
       }
+      aio_read(&prog, dt);
+      pinrt.readAio(&prog, dt);
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced inputs reach the program
       lvm_scan(&prog, dt, &rt, elapsed);
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced outputs reach the pins
       for (int i = 0; i < prog.nOut; i++) {
         int v = dt[prog.out[i].slot] ? 1 : 0;
-        digitalWrite(prog.out[i].pin, (prog.out[i].invert ? !v : v) ? HIGH : LOW);
+        ioWrite(prog.out[i], (prog.out[i].invert ? !v : v) ? 1 : 0);
       }
+      pinrt.writeAio(&prog, dt);
+      pinrt.flush();
+      aio_write(&prog, dt);
       trend.sample(dt, micros());
       uint32_t us = micros() - t0;
       bool over = us > (uint32_t)prog.scanMs * 1000u;
@@ -351,7 +483,7 @@ static void ladderTask(void*) {
     uint32_t ms = progValid ? prog.scanMs : 10;
     if (overran) {
       // The scan took longer than its period, so vTaskDelayUntil would not sleep at all and this higher priority task
-      // would starve loop() (OLED, MQTT) and the net task. Give way for one tick and restart the schedule from now.
+      // would starve loop() (MQTT, USB) and the net task. Give way for one tick and restart the schedule from now.
       vTaskDelay(1);
       last = xTaskGetTickCount();
     } else vTaskDelayUntil(&last, pdMS_TO_TICKS(ms));
@@ -368,7 +500,22 @@ static void cors() {
 }
 static void sendJson(int code, const String& body) { cors(); server.send(code, "application/json", body); }
 
-static String ipString() { return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString(); }
+static String ipString() {
+#if BOARD_NET_ETH
+  if (ethUp) return ETH.localIP().toString();
+#endif
+#if BOARD_NET_WIFI
+  return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+#else
+  return String(BOARD_HAS_NET ? "no address" : "USB only");
+#endif
+}
+static String macString() {  // the base MAC from eFuse, readable with no radio started
+  uint64_t m = ESP.getEfuseMac();
+  char b[18];
+  snprintf(b, sizeof b, "%02X:%02X:%02X:%02X:%02X:%02X", (int)(m & 0xff), (int)((m >> 8) & 0xff), (int)((m >> 16) & 0xff), (int)((m >> 24) & 0xff), (int)((m >> 32) & 0xff), (int)((m >> 40) & 0xff));
+  return String(b);
+}
 
 
 // ---------- OTA firmware update: POST /api/ota (multipart file, optional ?pw=), POST /api/otapass ----------
@@ -501,14 +648,26 @@ static void setProgName(const String& n) {
   prefs.putString("pname", progName);
   prefs.end();
 }
-static void handleInfo() {
+// Saved WiFi login (the "net" ssid) and whether it is joined: the editor asks before Download whether WiFi still needs sending.
+static String wifiInfo() {
+#if BOARD_NET_WIFI
+  prefs.begin("net", true);
+  bool set = prefs.getString("ssid", "").length() > 0;
+  prefs.end();
+  return String(",\"wifiset\":") + (set ? "true" : "false") + ",\"joined\":" + (WiFi.status() == WL_CONNECTED ? "true" : "false");
+#else
+  return String(",\"wifiset\":false,\"joined\":false");
+#endif
+}
+static String infoJson() {
   String s = String("{\"app\":\"espLadder\",\"bin\":true,\"name\":\"") + devName + "\",\"prog\":\"" + progName + "\",\"fw\":\"" FW_VERSION "\",\"board\":\"" BOARD_ID "\",\"chip\":\"" BOARD_CHIP "\",\"ip\":\"" + ipString() +
              "\",\"ap\":" + (apMode ? "true" : "false") + ",\"apmode\":" + String(apCfgMode) + ",\"apssid\":\"" + apName + "\",\"apip\":\"" + (((int)WiFi.getMode() & (int)WIFI_MODE_AP) ? WiFi.softAPIP().toString() : String("")) + "\",\"host\":\"" + hostName + "\",\"run\":" + (running ? "true" : "false") +
              ",\"mqtt\":{\"on\":" + String(mqtt_enabled() ? "true" : "false") + ",\"connected\":" + String(mqtt_connected() ? "true" : "false") + "},\"otaPass\":" + String(otaPassSet() ? "true" : "false") + ",\"libs\":" LIB_JSON ",\"hasProgram\":" + (progValid ? "true" : "false") + ",\"scanMs\":" + String(progValid ? prog.scanMs : 0) +
              ",\"forces\":" + String(nForces) + ",\"forcesOn\":" + (forcesOn ? "true" : "false") + ",\"proj\":" + String(projectSize()) + ",\"ed\":" + String(editorSize()) + ",\"fsFree\":" + String(fsFree()) +
-             ",\"crc\":" + String(progCrc) + ",\"mac\":\"" + WiFi.macAddress() + "\",\"freeHeap\":" + String(ESP.getFreeHeap()) + ",\"maxAlloc\":" + String(ESP.getMaxAllocHeap()) + ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"uptime\":" + String(millis() / 1000) + ",\"reset\":\"" + resetReasonName() + "\"}";
-  sendJson(200, s);
+             ",\"crc\":" + String(progCrc) + ",\"mac\":\"" + macString() + "\",\"net\":\"" + (BOARD_NET_WIFI ? (BOARD_NET_ETH ? "wifi,ethernet" : "wifi") : (BOARD_NET_ETH ? "ethernet" : "")) + "\",\"freeHeap\":" + String(ESP.getFreeHeap()) + ",\"maxAlloc\":" + String(ESP.getMaxAllocHeap()) + ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"uptime\":" + String(millis() / 1000) + ",\"reset\":\"" + resetReasonName() + "\"" + wifiInfo() + "}";
+  return s;
 }
+static void handleInfo() { sendJson(200, infoJson()); }
 static void handleState() {
   // the data table as hex: 8 characters per slot (little endian int32), nSlots slots
   int n = progValid ? prog.nSlots : 0;
@@ -518,6 +677,8 @@ static void handleState() {
   for (int i = 0; i < np; i++) { if (i) s += ","; s += String(rt.us[i]); }  // last run time of each program, microseconds
   s += "],\"pmax\":[";
   for (int i = 0; i < np; i++) { if (i) s += ","; s += String(rt.usMax[i]); }
+  s += "],\"ev\":[";
+  { int ne = pinrt.evSeq < PIN_EVENTS ? pinrt.evSeq : PIN_EVENTS; for (int k = 0; k < ne; k++) { const PinEvt& e = pinrt.ev[(uint16_t)(pinrt.evSeq - ne + k) % PIN_EVENTS]; if (k) s += ","; s += "[" + String(e.seq) + "," + String(e.inst) + "," + String(e.kind) + "]"; } }
   s += "],\"data\":\"" + bytesToHex((const uint8_t*)dt, (size_t)n * 4) + "\"}";
   sendJson(200, s);
 }
@@ -801,6 +962,7 @@ static void handleSet() {
   xSemaphoreTake(progLock, portMAX_DELAY);
   for (int i = 0; i < prog.nIn; i++) if (prog.in[i].slot == slot) refused = true;
   for (int i = 0; i < prog.nDev; i++) if (prog.dev[i].slot == slot) refused = true;
+  if (aio_read_only(&prog, (int)slot)) refused = true;
   if (!refused) dt[slot] = (int32_t)v;
   xSemaphoreGive(progLock);
   if (refused) { sendJson(400, "{\"ok\":false,\"err\":\"input or device slot\"}"); return; }
@@ -834,6 +996,10 @@ static bool hexDecode(const String& h, String& out) {
 static void serialWifiLine(String line) {
   static const char TAG[] = "ESPLADDER-WIFI ";
   if (!line.startsWith(TAG)) return;
+#if !BOARD_NET_WIFI
+  Serial.println("ESPLADDER-WIFI ERR nowifi");  // the board definition lists no WiFi
+  return;
+#endif
   String rest = line.substring(sizeof(TAG) - 1);
   rest.trim();
   int sp = rest.indexOf(' ');
@@ -858,7 +1024,7 @@ static void serialWifiLine(String line) {
 //   ESPLADDER-PROG BEGIN <length> <name as hex, or ->   -> READY (the buffer is allocated)
 //   ESPLADDER-PROG DATA <offset> <hex>                  -> ACK <bytes so far> (a repeated chunk is acknowledged, not added twice)
 //   ESPLADDER-PROG END                                  -> OK <crc> after the program is loaded and saved, or ERR <why>
-// ERR is a word (size, memory, format, order, short, none) or the number loadProgram returned (9 or 10 are library errors).
+// ERR is a word (size, memory, format, order, short, none) or the number loadProgram returned (9 or 10 are library errors, 11 an older program format).
 // One chunk per line and an ACK before the next keeps the 256 byte serial buffer from overflowing while loop() is busy.
 // A transfer that goes quiet for 10 s is dropped. editor/js/usbprog.js is the sender. Unlike a WiFi download it does
 // not store the project copy, the MQTT map or forces (those are HTTP routes).
@@ -954,7 +1120,13 @@ static void serialProjLine(String rest) {
   hx[2 * got] = 0;
   Serial.print("ESPLADDER-PROJ DATA "); Serial.print((unsigned)off); Serial.print(' '); Serial.println(hx);
 }
+// USB without a network: the same facts as GET /api/info, and run or stop.
+//   ESPLADDER-INFO        -> ESPLADDER-INFO {json}
+//   ESPLADDER-RUN 0|1     -> ESPLADDER-RUN OK 0|1
 static void serialLine(String l) {
+  l.trim();
+  if (l == "ESPLADDER-INFO") { Serial.print("ESPLADDER-INFO "); Serial.println(infoJson()); return; }
+  if (l == "ESPLADDER-RUN 0" || l == "ESPLADDER-RUN 1") { setRun(l.endsWith("1")); Serial.print("ESPLADDER-RUN OK "); Serial.println(running ? 1 : 0); return; }
   if (l.startsWith("ESPLADDER-PROG ")) serialProgLine(l.substring(15));
   else if (l.startsWith("ESPLADDER-PROJ ")) serialProjLine(l.substring(15));
   else serialWifiLine(l);
@@ -969,6 +1141,10 @@ static void serialPoll() {
   }
 }
 static void handleWifi() {
+#if !BOARD_NET_WIFI
+  sendJson(400, "{\"ok\":false,\"err\":\"nowifi\"}");  // the board definition lists no WiFi
+  return;
+#endif
   String ssid = server.arg("ssid"), pass = server.arg("pass");
   if (!ssid.length()) { sendJson(400, "{\"ok\":false,\"err\":\"ssid\"}"); return; }
   prefs.begin("net", false);
@@ -1090,10 +1266,9 @@ static void handleApGet() {
   if (joined && !fip.length()) {  // not set yet: show what the router gave, so the editor can prefill a fixed address
     fip = WiFi.localIP().toString(); fgw = WiFi.gatewayIP().toString(); fmask = WiFi.subnetMask().toString(); fdns = WiFi.dnsIP().toString();
   }
-  uint8_t m[6];
-  WiFi.macAddress(m);
+  uint64_t em = ESP.getEfuseMac();
   char def[24];
-  snprintf(def, sizeof def, "espLadder-%02X%02X", m[4], m[5]);
+  snprintf(def, sizeof def, "espLadder-%02X%02X", (int)((em >> 32) & 0xff), (int)((em >> 40) & 0xff));
   sendJson(200, String("{\"mode\":") + mode + ",\"ssid\":\"" + ssid + "\",\"ip\":\"" + ip + "\",\"host\":\"" + host + "\",\"hasPass\":" + (hasPass ? "true" : "false") + ",\"fixed\":" + (fixed ? "true" : "false") + ",\"fip\":\"" + fip + "\",\"fgw\":\"" + fgw +
                     "\",\"fmask\":\"" + fmask + "\",\"fdns\":\"" + fdns + "\",\"joined\":" + (joined ? "true" : "false") +
                     ",\"defaultSsid\":\"" + def + "\",\"activeIp\":\"" + ipString() + "\"}");
@@ -1137,52 +1312,49 @@ static void handleNotFound() {
 }
 static void netTask(void*) {
   for (;;) {
+    if (!netUp) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
     server.handleClient();
     if (dnsOn) dnsServer.processNextRequest();
     vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
 
-// ---------- display ----------
-#if BOARD_HAS_OLED
-static void drawLines(const char* a, const char* b, const char* c, const char* d, const char* e) {
-  u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(0, 10, a); u8g2.drawStr(0, 22, b); u8g2.drawStr(0, 34, c); u8g2.drawStr(0, 46, d); u8g2.drawStr(0, 58, e);
-  u8g2.sendBuffer();
-}
-#else
-static void drawLines(const char*, const char*, const char*, const char*, const char*) {}
-#endif
-static bool progUsesOled() {
-  if (!progValid) return false;
-  for (int i = 0; i < prog.nLib; i++) if (strcmp(prog.lib[i].name, "oled") == 0) return true;
-  return false;
-}
-static void drawStatus() {
-  // FORCED is shown next to the run state, like a controller front panel, so nobody misses a force in the field.
-  const char* fstr = (forcesOn && nForces) ? " FORCED" : "";
-  snprintf(statusLine, sizeof statusLine, "%s %s%s", ipString().c_str(), !progValid ? "NOPROG" : running ? "RUN" : "STOP", fstr);
-  if (progUsesOled()) return;  // the program draws the screen itself
-  char l1[32], l2[32], l3[32], l4[32], l5[32];
-  snprintf(l1, sizeof l1, "espLadder %s%s", FW_VERSION, apMode ? " AP" : "");
-  snprintf(l2, sizeof l2, "%s", ipString().c_str());
-  if (fstr[0]) snprintf(l3, sizeof l3, "%s FORCED %d", !progValid ? "NOPROG" : running ? "RUN" : "STOP", nForces);
-  else snprintf(l3, sizeof l3, "%s %luus (max %lu)", !progValid ? "NOPROG" : running ? "RUN" : "STOP", (unsigned long)scanUs, (unsigned long)scanMaxUs);
-  // First 16 mapped inputs and outputs, in tag order
-  char in[17], out[17];
-  for (int i = 0; i < 16; i++) {
-    in[i] = i < prog.nIn ? (dt[prog.in[i].slot] ? '#' : '.') : ' ';
-    out[i] = i < prog.nOut ? (dt[prog.out[i].slot] ? '#' : '.') : ' ';
-  }
-  in[16] = out[16] = 0;
-  snprintf(l4, sizeof l4, "I %s", in);
-  snprintf(l5, sizeof l5, "O %s", out);
-  drawLines(l1, l2, l3, l4, l5);
-}
-
 // ---------- network ----------
+// The board definition says which network the board has ("network": wifi, ethernet, both, or none). With none, the
+// board is reached over USB only: no web server, no MQTT. Nothing is guessed from the chip.
+static void nameFromMac() {
+  uint64_t m = ESP.getEfuseMac();
+  uint8_t mac[6]; for (int i = 0; i < 6; i++) mac[i] = (uint8_t)(m >> (8 * i));
+  snprintf(devName, sizeof devName, "espLadder-%02x%02x%02x", mac[3], mac[4], mac[5]);
+}
+#if BOARD_NET_ETH
+static void onEthEvent(arduino_event_id_t ev) {
+  if (ev == ARDUINO_EVENT_ETH_GOT_IP) ethUp = true;
+  else if (ev == ARDUINO_EVENT_ETH_DISCONNECTED || ev == ARDUINO_EVENT_ETH_STOP) ethUp = false;
+}
+static void startEthernet() {
+  WiFi.onEvent(onEthEvent);
+#if defined(ETH_W5500)
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  SPI.begin(ETH_SCK, ETH_MISO, ETH_MOSI);
+  ETH.begin(ETH_PHY_W5500, 1, ETH_CS, ETH_INT, ETH_RST, SPI);
+#else
+  #error "A W5500 Ethernet board needs the Arduino ESP32 core 3: give the board definition a pio.platform from pioarduino"
+#endif
+#else  // LAN8720 on the ESP32's own Ethernet port
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ETH.begin(ETH_PHY_LAN8720, ETH_ADDR, ETH_MDC, ETH_MDIO, ETH_POWER, ETH_CLK);
+#else
+  ETH.begin(ETH_ADDR, ETH_POWER, ETH_MDC, ETH_MDIO, ETH_PHY_LAN8720, ETH_CLK);
+#endif
+#endif
+  ETH.setHostname(hostName.c_str());
+  uint32_t t = millis();
+  while (!ethUp && millis() - t < 6000) delay(100);
+}
+#endif
 static void startNetwork() {
+  nameFromMac();
   // settings baked into a .bin by the editor apply once, the first time that image boots with different settings
   if (strlen(EMBED_AP) > 0) {
     uint32_t fp = 2166136261u;
@@ -1207,17 +1379,29 @@ static void startNetwork() {
   String aFip = prefs.getString("fip", ""), aFgw = prefs.getString("fgw", ""), aFmask = prefs.getString("fmask", ""), aFdns = prefs.getString("fdns", "");
   prefs.end();
   if (apCfgMode > 2) apCfgMode = 0;
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  snprintf(devName, sizeof devName, "espLadder-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  uint64_t em = ESP.getEfuseMac();
   hostName = aHost.length() ? aHost : String(devName);
   hostName.toLowerCase();
   char nm[24];
-  snprintf(nm, sizeof nm, "espLadder-%02X%02X", mac[4], mac[5]);
+  snprintf(nm, sizeof nm, "espLadder-%02X%02X", (int)((em >> 32) & 0xff), (int)((em >> 40) & 0xff));
+#if !BOARD_HAS_NET
+  (void)ssid; (void)pass; (void)aIp; (void)aFix; (void)nm;
+  return;  // no network in the board definition: USB only
+#else
+#if BOARD_NET_ETH
+  startEthernet();
+#endif
+#if BOARD_NET_WIFI
+  bool wired = false;
+#if BOARD_NET_ETH
+  wired = ethUp;
+#endif
   apName = aSsid.length() ? aSsid : String(nm);
   String apPass = aPass.length() ? aPass : String("ladder123");
   IPAddress apIp(192, 168, 4, 1);
   if (aIp.length()) parseIp(aIp, apIp);
+  if (wired && !ssid.length() && apCfgMode == 0) WiFi.mode(WIFI_OFF);  // on the wire, and no WiFi to join
+  else {
   WiFi.mode(apCfgMode == 1 ? WIFI_AP : (apCfgMode == 2 ? WIFI_AP_STA : WIFI_STA));
   WiFi.setHostname(hostName.c_str());
   bool tryJoin = apCfgMode != 1 && ssid.length();
@@ -1230,7 +1414,6 @@ static void startNetwork() {
     }
   }
   if (tryJoin) {
-    drawLines("espLadder", "Connecting WiFi...", ssid.c_str(), "", "");
     WiFi.begin(ssid.c_str(), pass.c_str());
     uint32_t t = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) delay(250);
@@ -1248,23 +1431,55 @@ static void startNetwork() {
     dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
     dnsOn = dnsServer.start(53, "*", apIp);
   }
-  apMode = !joined;  // the board's address is its own network when it did not join one
+  apMode = !joined && !wired;  // the board's address is its own network when it did not join one
+  }
+#endif
+  netUp = true;
   MDNS.begin(hostName.c_str());
   MDNS.addService("http", "tcp", 80);
+#endif
 }
+
+// ---------- status LED ----------
+// Board definition "led": a plain LED is on while the program runs and blinks slowly while it is stopped; an RGB LED shows
+// green running, amber stopped, red with forces on, dim blue with no program. Left alone when the program uses the pin.
+#if defined(LED_PIN) || defined(STATUS_RGB_PIN)
+static void statusLed() {
+#ifdef LED_PIN
+  const int pin = LED_PIN;
+#else
+  const int pin = STATUS_RGB_PIN;
+#endif
+  static uint32_t last = 0;
+  static int lastKey = -1;
+  if (millis() - last < 100) return;
+  last = millis();
+  if (progValid) for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD && prog.out[i].number == pin) { lastKey = -1; return; }
+  if (progValid && aio_uses_pin(&prog, pin)) { lastKey = -1; return; }
+  bool blink = (millis() / 500) & 1;
+  int key = !progValid ? 0 : running ? ((forcesOn && nForces) ? 3 : 1) : (blink ? 2 : 4);
+  if (key == lastKey) return;
+  lastKey = key;
+#ifdef LED_PIN
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, (key == 1 || key == 3 || key == 2) ? HIGH : LOW);
+#else
+  static const uint8_t rgb[5][3] = { { 0, 0, 8 }, { 0, 24, 0 }, { 24, 12, 0 }, { 24, 0, 0 }, { 0, 0, 0 } };
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  rgbLedWrite(pin, rgb[key][0], rgb[key][1], rgb[key][2]);
+#else
+  neopixelWrite(pin, rgb[key][0], rgb[key][1], rgb[key][2]);
+#endif
+#endif
+}
+#else
+static void statusLed() {}
+#endif
 
 void setup() {
   Serial.begin(115200);
-#if BOARD_HAS_OLED
-#ifdef VEXT_PIN
-  pinMode(VEXT_PIN, OUTPUT);
-  digitalWrite(VEXT_PIN, LOW);  // power the OLED
-  delay(50);
-#endif
-  u8g2.begin();
-#endif
-  drawLines("espLadder", "Starting...", "", "", "");
   progLock = xSemaphoreCreateMutex();
+  pinLock = xSemaphoreCreateRecursiveMutex();
   memset(&prog, 0, sizeof(prog));
   LittleFS.begin(true);
   loadStoredForces();  // forces survive a power cycle, so they are in place before the first scan
@@ -1292,7 +1507,7 @@ void setup() {
   if (progValid && autoRun) running = true;
 
   startNetwork();
-  mqtt_begin(dt);
+  mqtt_begin(dt);  // reads its settings; it only connects while there is a network (mqtt_loop below)
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/info", HTTP_GET, handleInfo);
   server.on("/api/state", HTTP_GET, handleState);
@@ -1328,21 +1543,21 @@ void setup() {
   server.on("/api/ap", HTTP_POST, handleApPost);
   server.on("/api/restart", HTTP_POST, handleRestart);
   server.onNotFound(handleNotFound);
-  server.begin();
+  if (netUp) server.begin();
 
   lvm_set_clock([]() -> uint32_t { return (uint32_t)micros(); });
   xTaskCreatePinnedToCore(ladderTask, "ladder", 8192, nullptr, 5, nullptr, 1);
   xTaskCreatePinnedToCore(netTask, "net", 8192, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(pinTask, "pins", 4096, nullptr, 1, nullptr, 0);
   core0.init(100);
   esp_register_freertos_idle_hook_for_cpu(core0IdleHook, 0);  // feeds device tag source 13, core 0 load
   Serial.printf("IP %s, board %s\n", ipString().c_str(), BOARD_ID);
 }
 
 void loop() {
-  static uint32_t lastDraw = 0;
-  if (millis() - lastDraw > 250) { lastDraw = millis(); drawStatus(); }
-  mqtt_loop();
+  if (netUp) mqtt_loop();
   serialPoll();
+  statusLed();
   static uint32_t lastSlow = 0;
   if (millis() - lastSlow > 1000) { lastSlow = millis(); updateSlowDevTags(); }
   saveRetain();

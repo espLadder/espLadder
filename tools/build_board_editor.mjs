@@ -12,7 +12,7 @@ const rd = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 export async function buildBoardEditor(outFile) {
   const r = await build({ entryPoints: [path.join(root, 'editor/js/app.js')], bundle: true, minify: true, format: 'iife', write: false, target: 'es2020', legalComments: 'none' });
   const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-  const boards = JSON.stringify(JSON.parse(rd('editor/boards.json')).boards).replace(/</g, '\\u003c');
+  const boards = '[]';  // no built in boards: the project stored on the board carries its board definition
   const html = rd('editor/index.html');
   const body = html.slice(html.indexOf('<body>') + 6, html.indexOf('<script type="module"'));
   const css = rd('editor/style.css');

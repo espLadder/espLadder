@@ -1,0 +1,49 @@
+{
+ "id": "tca9554",
+ "name": "TCA9554 digital I/O chip",
+ "version": "1.0.0",
+ "description": "8 digital pins on an I2C chip, each an input or an output. Relays and opto inputs on boards such as the Waveshare ESP32-S3-POE-ETH-8DI-8RO.",
+ "changes": [
+  {
+   "version": "1.0.0",
+   "notes": "First version: 8 pins, outputs are cleared before they are enabled."
+  }
+ ],
+ "include": [
+  "pinlib.h"
+ ],
+ "deps": [],
+ "preamble": "// 8 pins on a TCA9554 (or PCA9554, PCF8574A is different) I2C chip. Registers: 0 input, 1 output, 2 polarity, 3 direction (1 = input).\nclass Tca9554Pins : public PinLib {\n public:\n  explicit Tca9554Pins(int addr) : addr_((uint8_t)addr) { n = 8; }\n  bool setup(PinBus& bus) override {\n    uint8_t p[2] = { 2, 0 };                       // no inversion in the chip, a tag inverts\n    return bus.write(addr_, p, 2);\n  }\n  bool readInputs(PinBus& bus) override {\n    uint8_t b = 0;\n    if (!bus.read(addr_, 0, &b, 1)) return false;\n    for (int c = 0; c < 8; c++) if (kind[c] == PIN_DIN) val[c] = (b >> c) & 1;\n    return true;\n  }\n  bool writeOutputs(PinBus& bus) override {\n    uint8_t v = 0;\n    for (int c = 0; c < 8; c++) if (kind[c] == PIN_DOUT && val[c]) v |= (uint8_t)(1u << c);\n    uint8_t p[2] = { 1, v };\n    return bus.write(addr_, p, 2);\n  }\n  bool enable(PinBus& bus) override {              // start() has written the outputs off by now\n    uint8_t in = 0;\n    for (int c = 0; c < 8; c++) if (kind[c] != PIN_DOUT) in |= (uint8_t)(1u << c);\n    uint8_t p[2] = { 3, in };\n    return bus.write(addr_, p, 2);\n  }\n private:\n  uint8_t addr_;\n};",
+ "type": "Tca9554Pins",
+ "new": "new Tca9554Pins(addr)",
+ "settings": [
+  {
+   "name": "sda",
+   "type": "pin",
+   "role": "sda",
+   "label": "SDA pin"
+  },
+  {
+   "name": "scl",
+   "type": "pin",
+   "role": "scl",
+   "label": "SCL pin"
+  },
+  {
+   "name": "addr",
+   "type": "int",
+   "role": "address",
+   "label": "Address",
+   "default": 32
+  }
+ ],
+ "pins": [
+  {
+   "count": 8,
+   "kinds": [
+    "input",
+    "output"
+   ]
+  }
+ ]
+}

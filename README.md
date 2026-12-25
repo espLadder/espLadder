@@ -32,11 +32,17 @@ cp firmware/glue-example/lib_glue.* firmware/src/
 (on Windows: `copy firmware\glue-example\lib_glue.* firmware\src\`). If your program uses library instructions, press **Download** in the editor once
 instead, which writes the glue that matches your libraries.
 
+## Chips that add pins
+The board's own pins are built in. Every add-on chip (relay or input expander, analog input, PWM) is a **library** that gives the program numbered pins, 100 and up, with optional names such as `RELAY1`. Tags use them like any other pin; a pin with several ranges (0 to 10 V, 4 to 20 mA) has a Range in Tag properties. A board definition can list the libraries it needs with their pins, so a board with relays works after you pick it. Write a library with the library definition skill (Help > skills).
+
 ## First time on a board
-1. Connect the board by USB. Open **Controller > Properties** and pick the board in **Board**.
-2. Open the **Firmware** card, choose the USB port under Upload via, click **Build and upload**.
-3. A board with no WiFi set starts its own hotspot (espLadder-xxxx, password ladder123). Join it, open **ESP32 over WiFi** in Properties and set Device address to 192.168.4.1. In the **Network** card, under **Join your WiFi**, enter your WiFi and click Send. The board restarts and joins your network (the OLED shows its address).
-4. Pick your board in the list next to the Download button (under WiFi devices), press **Download**, then **Controller > Run**.
+espLadder has no boards built in: each board is a board definition (pins, network, status LED, battery sense, I2C wires,
+build settings). Write one with the board definition skill or take one from the shared boards.
+1. Open **Controller > Controller Properties > Board**, press **Add board** and paste the definition (or **Browse shared boards**).
+2. Connect the board by USB and pick its port in the list next to the Download button.
+3. Press **Download**. It installs espLadder on a blank board, sends your WiFi login over the cable when the board
+   definition lists WiFi, builds in any library code, then sends the program. Each step asks first.
+4. Once the board is on WiFi it shows under WiFi devices in that list. The button next to Download runs (green) or stops (red) the program.
 
 ## Without hardware
 - **Simulate** mode runs the compiled bytecode in the browser. Double-click a contact or coil (double-tap on a touch screen) to toggle its bit.

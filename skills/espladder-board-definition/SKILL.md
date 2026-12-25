@@ -5,14 +5,15 @@ description: "Turn an ESP32 board name or pinout link into an espLadder board de
 
 # espLadder board definition
 
-Use this when the user wants to program a new ESP32 board with espLadder (a ladder logic editor and runtime). Output ONE JSON object in a code block, nothing else needed, that the user pastes into Controller Properties > Board > Add board.
+Use this when the user wants to program an ESP32 board with espLadder (a ladder logic editor and runtime). espLadder has no boards built in: all it knows about a board is this definition. Output ONE JSON object in a code block that the user pastes into Controller Properties > Board > Add board.
 
 ## Steps
 
-1. Identify the exact board and module (for example ESP32-S3-WROOM-1 N16R8, LOLIN S3 Mini, XIAO ESP32C3). If it is unclear, ask one short question. Use the manufacturer pinout page or the PlatformIO board page when you can look them up. Do not guess pins from memory when a source is available, and say so when you had to.
-2. Find the PlatformIO board id (the `board =` value, for example `esp32dev`, `esp32-s3-devkitc-1`, `lolin_s3_mini`, `seeed_xiao_esp32c3`). Check it exists in the PlatformIO registry.
-3. Check whether the board needs a library. Some boards have hardware that is not on plain GPIOs, for example relays or inputs behind an I2C expander (TCA9554, PCF8574, MCP23017). The board format only lists GPIOs, so that hardware does not show up in it. If the board's documentation shows something like this, ask the user BEFORE writing the JSON, in one short message: say what the board has and ask whether an espLadder library for it is available. Offer two ways forward: they give you the library id (they can open the library's About box, from the ⋯ menu in Add library or on the Libraries tab, and press Copy ID and version; what they paste is a ready `requires` entry, use it as it is), or you leave `requires` out and tell them in your reply which library they will need to add themselves. Never guess a library id.
-4. Fill in the format below.
+1. Identify the exact board and module (for example ESP32-S3-WROOM-1 N16R8, LOLIN S3 Mini). If unclear, ask one short question.
+2. Look the board up. Trust sources in this order, and say which you used: the maker's schematic, the maker's product or wiki page, the maker's demo code, then community configs (say they are less certain). Do not take pins from memory when a source exists.
+3. Find the PlatformIO board id (`esp32dev`, `esp32-s3-devkitc-1`, `lolin_s3_mini`) and check it exists.
+4. Include only the features below the board really has. Nothing is on by default.
+5. Parts: an add-on chip a ladder program would use (relay or input expander, ADC, PWM chip) is a library on its pins. A part on one GPIO (a buzzer, a button, an LED) is a named pin, never a library. Ask about libraries ONCE, in one short message, and only for chips a program would use (not an RTC, RS485 transceiver or SD card). Ask whether a library exists and its id (the library's About box, Copy ID, gives a ready `requires` entry). Never guess an id. If the user already said which library to use or that there is none, do not ask.
 
 ## Format
 
@@ -21,50 +22,62 @@ Use this when the user wants to program a new ESP32 board with espLadder (a ladd
   "format": "espladder-board",
   "id": "lolin_s3_mini",
   "name": "LOLIN S3 Mini (ESP32-S3)",
-  "pioEnv": "lolin_s3_mini",
   "chip": "ESP32-S3",
-  "led": 47,
-  "oled": null,
+  "network": ["wifi"],
   "pins": [
     { "pin": 0, "caps": "io", "warn": "BOOT button, boot strap" },
-    { "pin": 4, "caps": "io" },
+    { "pin": 4, "caps": "io", "name": "DI1", "invert": true, "pull": "up" },
     { "pin": 34, "caps": "i" }
   ],
-  "reserved": [
-    { "pin": 19, "why": "USB D-" }
-  ],
-  "pio": {
-    "board": "lolin_s3_mini",
-    "flags": ["-DARDUINO_USB_CDC_ON_BOOT=1"],
-    "extra": ["board_build.partitions = default.csv"]
-  }
+  "reserved": [ { "pin": 19, "why": "USB D-" } ],
+  "pio": { "board": "lolin_s3_mini", "flags": ["-DARDUINO_USB_CDC_ON_BOOT=1"], "extra": ["board_build.partitions = default.csv"] }
 }
 ```
 
-Optional, only when the user has given you a library id (see step 3):
+Optional, each only when the board has it:
 
 ```json
-"requires": ["tca9554"]
+"led": 47,
+"led": { "pin": 48, "type": "rgb" },
+"battery": { "pin": 1, "ratio": 4.9, "enable": 37, "enableLevel": 0 },
+"ethernet": { "chip": "w5500", "cs": 16, "sck": 15, "miso": 14, "mosi": 13, "int": 12, "rst": 39 },
+"ethernet": { "chip": "lan8720", "mdc": 23, "mdio": 18, "power": 12, "addr": 0, "clock": "gpio17_out" },
+"i2c": { "sda": 42, "scl": 41 },
+"requires": [ { "id": "tca9554", "settings": { "address": 32 }, "pins": [ { "ch": 0, "number": 101, "name": "RELAY1" } ] } ]
 ```
 
-## Rules the app enforces (it rejects anything else)
+## Rules the app enforces
 
-- `format` is exactly `espladder-board`.
-- `id` and `pioEnv`: 3 to 40 lowercase letters, digits, underscores. They must not equal a built in board: heltec_wifi_kit_32_v3 / heltec_v3, heltec_wifi_kit_32_v2 / heltec_v2, esp32_devkit_v1 / esp32_devkit, esp32_s3_devkitc_1 / esp32_s3_devkitc, esp32_c3_devkitm_1 / esp32_c3_devkitm, wemos_d1_mini32 / d1_mini32.
-- `chip` is one of ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2.
-- `led` is optional: the GPIO of an on-board plain LED, which MUST also appear in `pins`. Leave it out when there is no plain LED. An addressable RGB part (WS2812) is not a plain LED: put its pin in `reserved` and say what it is.
-- Do not write `startPin` or `stopPin`. They were for an old example project and nothing uses them now.
-- `oled` is `null` when there is no built in screen. Otherwise `{ "sda": n, "scl": n, "rst": n }` for an SSD1306 128x64 on I2C, plus `"vext": n` if a pin must be driven LOW to power it. Only add an oled when the board really has one.
-- `pins` lists every GPIO the user may use as an input or output. `caps` is `io` (input or output) or `i` (input only, like ESP32 GPIO 34 to 39). Put short `warn` text (80 characters at most) on boot strapping pins, buttons, LEDs and anything needing care. Leave out pins used for flash, PSRAM, USB and UART0 and list those in `reserved` instead, each with a short `why`. A pin must not be in both lists.
-- `requires` is optional: a list of library ids (at most 8) the board needs, each either a plain id string or `{ "id": "tca9554", "version": "1.0.0", "settings": { "address": 32 } }`. `version` is a minimum ("1.0.0 or newer"). `settings` are default values for the library instance and must be numbers. Use an object only when the board's documentation gives you the setting values (for example the expander's I2C address). Only use an id the user gave you. When the app loads the board it offers to add these libraries, and the board still works if they are not available. Also reserve any pins the library uses (for example the I2C pins) in `reserved` or leave them out of `pins`.
-- `pio.board` is the PlatformIO board id. `pio.flags` takes only `-DNAME` or `-DNAME=value` (letters, digits, underscore, dot, dash). Use it for things like `-DARDUINO_USB_CDC_ON_BOOT=1` when the board uses its native USB for serial. `pio.extra` takes only lines starting with `board_`, `upload_` or `monitor_`, written `key = value` (for example `board_build.partitions = default_8MB.csv`, `board_upload.flash_size = 8MB`, `upload_speed = 460800`). Never add lib_deps, build scripts, URLs or shell text.
+- `format` is exactly `espladder-board`. Always write `network` and `pio`.
+- `id`: 3 to 40 lowercase letters, digits, underscores. `chip`: ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2 or ESP32-P4.
+- `pins` lists every GPIO the user may use. `caps`: `io`, `i` (input only) or `o`. Optional per pin: `name` (up to 16 letters, digits, `_ . -`, starting with a letter, as printed on the board), `warn` (80 characters), `invert`, `pull` (`up` or `down`). A tag on the pin starts with them.
+  - `invert: true` when the input reads LOW when on (most opto inputs) or an output is on when LOW. `pull` when the input needs the chip's own resistor.
+  - If the source does not say, LEAVE `invert` and `pull` OUT and tell the user to check them against the board. Never guess.
+  - Pins for flash, PSRAM, USB, UART0 and what a feature drives itself go in `reserved` with a short `why`, not in `pins`. No pin in both.
+- `network`: `"wifi"` and/or `"ethernet"`, or `[]` for USB only. Never guessed from the chip. ESP32-H2 and P4 have no WiFi.
+- `ethernet` (required when `network` lists it): `w5500` on SPI (optional `int`, `rst`), or `lan8720` on the ESP32's own port (`clock` one of `gpio0_in`, `gpio0_out`, `gpio16_out`, `gpio17_out`). A W5500 needs the Arduino core 3, so set `pio.platform` to the pioarduino release known to build: `https://github.com/pioarduino/platform-espressif32/releases/download/53.03.13/platform-espressif32.zip`. Leave Ethernet pins out of `pins`.
+- `led`: a plain LED is its GPIO, which must also be in `pins`. An addressable RGB LED is `{ "pin": n, "type": "rgb" }` and stays out of `pins`.
+- `battery`: `pin` (ADC), `ratio` (divider, 0.5 to 50), optional `enable` pin and `enableLevel`.
+- `i2c`: the board's I2C wires, kept out of `pins`. They fill SDA and SCL of every required library that has those settings.
+- `requires` (at most 8): a library id, or `{ "id", "version" (a minimum), "settings" (numbers, named by role: `address`, `freq`; the I2C wires come from `i2c`), "pins" }`. `pins` entries `{ "ch": 0, "number": 101, "name": "RELAY1" }` give channel `ch` of the library (from 0) a number from 100 to 9999, unique on the board, and an optional name, with `invert` and `pull` like board pins. Number the pins in a row from 101 unless the maker's labels suggest otherwise. Reserve any GPIO a library uses that `i2c` does not cover.
+- A screen on the board: reserve its pins (why "OLED screen"); drive it with a library, added to `requires` only if the user gave its id.
+- `pio.board`: the PlatformIO id. `pio.flags`: only `-DNAME` or `-DNAME=value`. `pio.extra`: only lines starting `board_`, `upload_` or `monitor_`, as `key = value`. `pio.platform`: `espressif32`, `espressif32@x.y.z` or a pioarduino release link. No lib_deps, scripts or other URLs.
+
+## Flash, PSRAM and partitions for common modules
+
+Add `-DBOARD_HAS_PSRAM` only when the module has PSRAM. Always set the flash size and a partition table that fits it (OTA needs two app slots).
+- ESP32-S3 N8R2 (8 MB flash, 2 MB quad PSRAM): `board_upload.flash_size = 8MB`, `board_build.partitions = default_8MB.csv`, `board_build.arduino.memory_type = qio_qspi`.
+- ESP32-S3 N16R8 (16 MB flash, 8 MB octal PSRAM): `board_upload.flash_size = 16MB`, `board_build.partitions = default_16MB.csv`, `board_build.arduino.memory_type = qio_opi`. Pins 33 to 37 are PSRAM: reserve them.
+- ESP32-S3 N4 and no PSRAM: `board_upload.flash_size = 4MB`, `board_build.partitions = default.csv`.
+- Original ESP32 with 4 MB flash: `board_build.partitions = default.csv`.
+- Native USB serial (S3, C3 USB): `-DARDUINO_USB_CDC_ON_BOOT=1`.
 
 ## Chip notes
 
-- Original ESP32: GPIO 6 to 11 are flash (reserved), 34 to 39 are input only, ADC2 pins do not work with WiFi. Strapping pins 0, 2, 5, 12, 15 deserve a warn.
-- ESP32-S3: 19 and 20 are USB, 26 to 32 flash, 33 to 37 are PSRAM on octal PSRAM modules (R8), 0, 3, 45, 46 strapping. 43 and 44 are UART0.
-- ESP32-C3: 11 to 17 flash on most modules, 18 and 19 USB, 20 and 21 UART0, 2, 8, 9 strapping.
+- ESP32: GPIO 6 to 11 flash (reserve), 34 to 39 input only, no pull resistors, ADC2 does not work with WiFi, strapping 0, 2, 5, 12, 15 get a `warn`.
+- ESP32-S3: 19, 20 USB, 26 to 32 flash, 43, 44 UART0, strapping 0, 3, 45, 46.
+- ESP32-C3: 11 to 17 flash on most modules, 18, 19 USB, 20, 21 UART0, strapping 2, 8, 9.
 
 ## Output
 
-Give the JSON in one code block, then two or three short lines: which pinout source you used, anything you were unsure about (pins to check against the board), and that the first firmware build needs PlatformIO to download the platform. Do not use em dashes. Remind the user the pin lists are only as good as the source and to check them against the board.
+The JSON in one code block, then two or three short lines: the source used, what to check against the board (always `invert` and `pull` you left out), and that the first firmware build needs PlatformIO to download the platform. No em dashes.

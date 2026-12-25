@@ -152,8 +152,8 @@ function makeTemplate(dir, files) {
   const t = await buildFirmwareTemplate(repo, path.join(d, 'fw'));
   const fw = path.join(d, 'fw');
   const ini = get(path.join(fw, 'platformio.ini'));
-  const boards = JSON.parse(get(path.join(repo, 'editor/boards.json'))).boards;
-  ok(boards.every((b) => b.pioEnv === 'esp32_wroom_da' || ini.includes(`[env:${b.pioEnv}]`)), 'every built-in board has its env in the template ini');
+  ok(!/^\[env:/m.test(ini) && !fs.existsSync(path.join(repo, 'editor/boards.json')), 'no board is built in: the template ini has no board env (the helper writes the picked one)');
+  ok(/#error "No board/.test(get(path.join(fw, 'include/board.h'))) && !/BOARD_HELTEC|heltec/i.test(get(path.join(fw, 'include/board.h'))), 'board.h has no boards of its own and stops a build with no board picked');
   ok(/; LIBS-BEGIN[^\n]*\n\s*; LIBS-END/.test(ini) && /; BOARD-BEGIN[^\n]*\n\s*; BOARD-END/.test(ini), 'template ini has empty LIBS and BOARD blocks');
   ok(!/secplus|AS5600|EspSoftwareSerial|esp32_wroom_da/.test(ini), 'no personal libraries or custom board in the template ini');
   ok(fs.readdirSync(path.join(fw, 'lib')).join() === 'README.md', 'firmware/lib holds only its README');

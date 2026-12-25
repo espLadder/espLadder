@@ -1,0 +1,56 @@
+{
+ "id": "pca9685",
+ "name": "PCA9685 PWM outputs",
+ "version": "1.0.0",
+ "description": "16 PWM outputs on an I2C chip. One frequency for the whole chip, a duty cycle 0 to 100 for each pin. Servos, LEDs, valves.",
+ "changes": [
+  {
+   "version": "1.0.0",
+   "notes": "First version."
+  }
+ ],
+ "include": [
+  "pinlib.h"
+ ],
+ "deps": [],
+ "preamble": "// 16 PWM outputs on a PCA9685 (I2C). One frequency for the whole chip (the setting Frequency), each pin has its own duty cycle 0 to 100.\n// The outputs are written (all off) before the chip leaves sleep, so nothing pulses at power-up.\nclass Pca9685Pins : public PinLib {\n public:\n  Pca9685Pins(int addr, int hz) : addr_((uint8_t)addr), hz_(hz < 24 ? 24 : hz > 1526 ? 1526 : hz) { n = 16; }\n  bool setup(PinBus& bus) override {\n    uint8_t sleep[2] = { 0x00, 0x30 };                                   // MODE1: sleep, so the prescaler can be set; register numbers count up, so writeOutputs reaches every pin\n    uint8_t pre[2] = { 0xFE, (uint8_t)(25000000L / (4096L * hz_) - 1) };  // PRE_SCALE\n    return bus.write(addr_, sleep, 2) && bus.write(addr_, pre, 2);\n  }\n  bool writeOutputs(PinBus& bus) override {\n    uint8_t b[65]; b[0] = 0x06;                                          // LED0_ON_L, then every pin's 4 registers\n    for (int c = 0; c < 16; c++) {\n      int duty = kind[c] == PIN_POUT ? val[c] : 0;\n      uint16_t off = duty <= 0 ? 0 : duty >= 100 ? 4096 : (uint16_t)(duty * 4096L / 100);\n      b[1 + c * 4] = 0; b[2 + c * 4] = duty >= 100 ? 0x10 : 0;           // ON: bit 4 of ON_H is \"always on\"\n      b[3 + c * 4] = (uint8_t)(off & 0xFF); b[4 + c * 4] = duty <= 0 ? 0x10 : (uint8_t)(duty >= 100 ? 0 : (off >> 8));   // OFF_H bit 4 is \"always off\"\n    }\n    return bus.write(addr_, b, 65);\n  }\n  bool enable(PinBus& bus) override {\n    uint8_t wake[2] = { 0x00, 0x20 };                                    // MODE1: awake, register numbers count up by themselves\n    return bus.write(addr_, wake, 2);\n  }\n private:\n  uint8_t addr_; int hz_;\n};",
+ "type": "Pca9685Pins",
+ "new": "new Pca9685Pins(addr, freq)",
+ "settings": [
+  {
+   "name": "sda",
+   "type": "pin",
+   "role": "sda",
+   "label": "SDA pin"
+  },
+  {
+   "name": "scl",
+   "type": "pin",
+   "role": "scl",
+   "label": "SCL pin"
+  },
+  {
+   "name": "addr",
+   "type": "int",
+   "role": "address",
+   "label": "Address",
+   "default": 64
+  },
+  {
+   "name": "freq",
+   "type": "int",
+   "role": "freq",
+   "label": "Frequency (Hz)",
+   "default": 1000
+  }
+ ],
+ "pins": [
+  {
+   "count": 16,
+   "kinds": [
+    "pulseOut"
+   ],
+   "sharedFreq": true
+  }
+ ]
+}

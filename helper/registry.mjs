@@ -34,7 +34,7 @@ export const INDEX_FORMAT = 'espladder-registry';
 export const MAX_INDEX = 1_000_000;
 export const MAX_ENTRY = 2_000_000;
 export const KINDS = { board: { dir: 'boards', file: 'board.json' }, library: { dir: 'libraries', file: 'manifest.json' } };
-export const RESERVED_LIBS = ['oled', 'mqtt', 'pulse', 'ain', 'aout'];
+export const RESERVED_LIBS = ['mqtt'];  // ids a library may not take: the firmware has that part itself
 
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
@@ -145,7 +145,7 @@ export async function fetchEntry(kind, id, o = {}) {
   try { data = JSON.parse(bytes.toString('utf8')); } catch { fail(`${id} is not valid JSON`); }
   let lint = { errors: [], review: [] };
   if (kind === 'board') {
-    const r = checkBoard(data, o.builtinBoards || []);
+    const r = checkBoard(data);
     if (r.errors.length) fail(`${id} is not a valid board definition: ${r.errors[0]}`);
     data = r.board;
   } else {

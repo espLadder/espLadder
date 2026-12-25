@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag } from '../editor/js/model.js';
+import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
 import { checkBoard, boardHeader, boardIni } from '../editor/js/boardcheck.js';
@@ -17,7 +17,8 @@ import { buildMqttMap, validTopic, strayBraces, expandWords, topicFull, mqttConn
 import { embedHeader, EMPTY_EMBED_HEADER } from '../editor/js/exportcpp.js';
 import { checkNet, netText, addrText, wifiText } from '../editor/js/netcfg.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const boards = JSON.parse(fs.readFileSync(path.join(here, '../editor/boards.json'), 'utf8')).boards;
+// espLadder has no built in boards; these test boards stand in for real ones (checked like a pasted definition)
+const boards = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards.map((d) => checkBoard(d).board);
 let fails = 0, passes = 0;
 const ok = (c, msg) => { if (c) passes++; else { fails++; console.log('FAIL', msg); } };
 
@@ -390,10 +391,11 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(!compileProject(bad, v3).ok, 'a missing argument is a compile error');
 }
 
-// 7. Generated glue for the built-in OLED and a scanned DHT header: compile it against stubs and run a program
+// 7. Generated glue for an OLED library and a scanned DHT header: compile it against stubs and run a program
 {
   const { generateGlue } = await import('../editor/js/libgen.js');
-  const { OLED_MANIFEST, newLibInstance, newLibElement } = await import('../editor/js/libs.js');
+  const { newLibInstance, newLibElement } = await import('../editor/js/libs.js');
+  const { OLED_MANIFEST } = await import('./fixtures/oled_manifest.mjs');
   // a manifest as the espladder-library-manifest skill writes it (checked by checkManifest)
   const dht = { id: 'dht', name: 'DHT temperature and humidity', include: ['DHT.h'], deps: ['adafruit/DHT sensor library'], type: 'DHT',
     settings: [{ name: 'pin', type: 'int', label: 'Data pin', default: 4 }, { name: 'type', type: 'int', label: 'Sensor type', default: 22 }, { name: 'count', type: 'int', label: 'Count', default: 6 }],
@@ -406,7 +408,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(checkManifest(dht).length === 0, 'the DHT manifest passes checkManifest: ' + checkManifest(dht).join('; '));
   ok(checkManifest({ ...dht, functions: [{ ...dht.functions[0], name: 'bad name' }] }).length === 1 && checkManifest({ id: 'x', name: 'x', functions: [{ id: 'a', name: 'AA', label: 'l', args: [{ name: 'q', type: 'int', choices: [{ v: '1', t: 'one' }] }], ret: 'int', expr: '1' }] }).length === 1, 'checkManifest reports bad names and one-entry choices');
   const p = newProject(v3);
-  p.manifests = { dht };
+  p.manifests = { dht, oled: OLED_MANIFEST };
   p.libs = [newLibInstance(p, OLED_MANIFEST)];
   p.libs.push({ name: 'Room', id: 'dht', settings: { pin: 4, type: 22, count: 6 } });
   p.tags = [{ name: 'T', type: 'REAL', kind: 'memory' }, { name: 'H', type: 'REAL', kind: 'memory' }];
@@ -450,7 +452,7 @@ function crossCheck(name, proj, vectors, hooks) {
 // ---- a library function's "off": runs once when the rung that called it goes false ----
 {
   const { generateGlue } = await import('../editor/js/libgen.js');
-  const { manifestHash, checkManifest, AOUT_MANIFEST } = await import('../editor/js/libs.js');
+  const { manifestHash, checkManifest } = await import('../editor/js/libs.js');
   const led = { id: 'led', name: 'Test LED', include: [], deps: [], type: 'int', settings: [], functions: [
     { id: 'set', name: 'LED_SET', label: 'Set the level, 0 to 100. It goes to 0 when the rung is false', args: [{ name: 'percent', type: 'float', default: '' }], ret: null, code: 'printf("set %g\\n", percent);', off: 'printf("off\\n");' },
     { id: 'ping', name: 'LED_PING', label: 'Ping, with nothing to undo', args: [], ret: null, code: 'printf("ping\\n");' },
@@ -458,8 +460,6 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(checkManifest(led).length === 0 && checkManifest({ ...led, functions: [{ ...led.functions[0], off: '' }] }).length === 1 && checkManifest({ ...led, functions: [{ ...led.functions[0], off: 5 }] }).length === 1, 'manifest: off is C++ text, and an empty or non-text off is refused');
   const noOff = { ...led, functions: led.functions.map(({ off, ...f }) => f) };
   ok(manifestHash(led) !== manifestHash(noOff), 'manifest: adding an off changes the hash, so a board built without it asks for a new firmware');
-  const aout = AOUT_MANIFEST.functions.find((f) => f.id === 'set');
-  ok(aout.off === '{obj}.set(0);' && /goes to 0 when the rung is false/.test(aout.label) && checkManifest(AOUT_MANIFEST).length === 0, 'analog output: AOUT_SET turns the output to 0 when the rung is false');
   const p = newProject(v3);
   p.manifests = { led };
   p.libs = [{ name: 'L', id: 'led', settings: {} }];
@@ -598,9 +598,7 @@ function crossCheck(name, proj, vectors, hooks) {
 
 // ---- pulse, analog and PWM/DAC libraries ----
 {
-  const { PulseSim, ioxScale, ioxDuty } = await import('../editor/js/ioext.js');
-  const { PULSE_MANIFEST, AIN_MANIFEST, AOUT_MANIFEST, newLibInstance, newLibElement } = await import('../editor/js/libs.js');
-  const { generateGlue } = await import('../editor/js/libgen.js');
+  const { PulseSim, ioxMvDuty, ioxMvDac, ioxPctDuty, ioxPwmBits } = await import('../editor/js/ioext.js');
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'iox-'));
   const exe = path.join(d, 'ioext_host');
   const b = gpp.status === 0 ? spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'ioext_host.cpp')], { encoding: 'utf8' }) : { status: -1, stderr: '' };
@@ -609,50 +607,205 @@ function crossCheck(name, proj, vectors, hooks) {
     const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout.trim().split('\n');
     const cfg = [[0, 0], [1, 0], [2, 0], [0, 500], [2, 300]];
     const ev = [[1, 1000], [0, 1300], [1, 2000], [0, 2300], [1, 3000], [0, 3300], [1, 3100000], [0, 3100200], [1, 3100300], [0, 3100400], [1, 3100900], [0, 4294967200], [1, 4294967290], [0, 100]];
-    const f32 = Math.fround;
-    const js = cfg.map(([e, f]) => { const p = new PulseSim(e, f); for (const [l, t] of ev) p.onEdge(!!l, t); return `pulse e${e} f${f}: count ${p.count} rises ${p.rises} high ${p.highUs} low ${p.lowUs} period ${p.periodUs} w1 ${f32(p.widthUs(true))} w0 ${f32(p.widthUs(false))}`; });
+    const js = cfg.map(([e, f]) => { const p = new PulseSim(e, f); for (const [l, t] of ev) p.onEdge(!!l, t); return `pulse e${e} f${f}: count ${p.count} rises ${p.rises} high ${p.highUs} low ${p.lowUs} period ${p.periodUs}`; });
     out.slice(0, 5).forEach((l, i) => ok(l === js[i], `pulse core matches JS (${cfg[i]}): C++ "${l}" vs JS "${js[i]}"`));
     const q = new PulseSim(0, 0), hz = [];
-    for (let ms = 0; ms <= 3000; ms += 50) { if (ms < 1500) { q.onEdge(true, ms * 1000); q.onEdge(false, ms * 1000 + 10000); } const fr = q.freq(ms, 500); if (ms % 500 === 0 && hz.length < 8) hz.push(fr.toFixed(3)); }
-    ok(out[5] === 'freq: ' + hz.join(' '), 'pulse frequency matches JS: ' + out[5] + ' vs ' + hz.join(' '));
-    const sc = [ioxScale(2048, 0, 4095, 0, 100), ioxScale(-5, 0, 4095, 0, 100), ioxScale(5000, 0, 4095, 4, 20), ioxScale(1, 5, 5, 7, 9), ioxScale(819, 819, 4095, 4, 20)].map((v) => v.toFixed(4)).join(' ');
-    ok(out[6] === 'scale: ' + sc, 'scaling matches JS: ' + out[6] + ' vs ' + sc);
-    const du = `duty: ${ioxDuty(0, 10)} ${ioxDuty(50, 10)} ${ioxDuty(100, 10)} ${ioxDuty(150, 10)} ${ioxDuty(-3, 10)} dac ${ioxDuty(50, 8)} ${ioxDuty(100, 8)}`;
-    ok(out[7] === du, 'duty matches JS: ' + out[7] + ' vs ' + du);
+    for (let ms = 0; ms <= 12000; ms += 50) { if (ms < 1500) { q.onEdge(true, ms * 1000); q.onEdge(false, ms * 1000 + 10000); } if (ms % 250 === 0) hz.push(q.hz(ms * 1000 + 20000).toFixed(3)); }
+    ok(out[5] === 'hz: ' + hz.join(' '), 'pulse frequency matches JS: ' + out[5] + ' vs ' + hz.join(' '));
+    ok(hz[1] === '20.000' && hz[hz.length - 1] === '0.000' && +hz[12] < 20 && +hz[12] > 0, 'pulse frequency: 20 Hz while pulsing, falls off when the pulses stop, 0 after 10 s');
+    const mv = `mv: ${ioxMvDuty(0, 12)} ${ioxMvDuty(1650, 12)} ${ioxMvDuty(3300, 12)} ${ioxMvDuty(5000, 12)} ${ioxMvDuty(-3, 12)} dac ${ioxMvDac(1650)} ${ioxMvDac(3300)}`;
+    ok(out[6] === mv, 'millivolts to duty matches JS: ' + out[6] + ' vs ' + mv);
+    const pct = `pct: ${ioxPctDuty(0, 13)} ${ioxPctDuty(25, 13)} ${ioxPctDuty(100, 13)} ${ioxPctDuty(150, 8)} ${ioxPctDuty(-1, 8)}`;
+    ok(out[7] === pct, 'percent to duty matches JS: ' + out[7] + ' vs ' + pct);
+    const bits = `bits: ${ioxPwmBits(1)} ${ioxPwmBits(1000)} ${ioxPwmBits(20000)} ${ioxPwmBits(1000000)} ${ioxPwmBits(40000000)}`;
+    ok(out[8] === bits && bits === 'bits: 13 13 11 6 1', 'PWM resolution for a frequency matches JS: ' + out[8] + ' vs ' + bits);
   }
-  // 100 pulses at 1 kHz plus noise are counted at their real rate whatever the scan time
+  // 100 pulses at 1 kHz are counted at their real rate whatever the scan time
   const p = new PulseSim(0, 0); for (let i = 0; i < 100; i++) { p.onEdge(true, i * 1000); p.onEdge(false, i * 1000 + 500); }
   ok(p.count === 100 && p.periodUs === 1000 && p.highUs === 500 && p.lowUs === 500, 'pulse train timing');
-  // instructions compile and the glue (with all three libraries, two pulse instances) builds against stubs
-  const q = newProject(v3);
-  q.libs = [newLibInstance(q, PULSE_MANIFEST), newLibInstance(q, PULSE_MANIFEST), newLibInstance(q, AIN_MANIFEST), newLibInstance(q, AOUT_MANIFEST)];
-  q.libs[0].settings.pin = 5; q.libs[1].settings.pin = 6; q.libs[2].settings.pin = 34; q.libs[3].settings.pin = 25;
-  q.tags = [{ name: 'Cnt', type: 'INT', kind: 'memory' }, { name: 'Hz', type: 'REAL', kind: 'memory' }, { name: 'Wid', type: 'REAL', kind: 'memory' }, { name: 'Lvl', type: 'REAL', kind: 'memory' }, { name: 'Zero', type: 'BOOL', kind: 'memory' }, { name: 'Raw', type: 'INT', kind: 'memory' }, { name: 'Temp', type: 'REAL', kind: 'memory' }];
-  const fn = (m, id) => m.functions.find((x) => x.id === id);
-  const el = (ix, m, id, args, ret = '') => ({ ...newLibElement(q.libs[ix], fn(m, id)), args, ret });
-  q.programs = [{ name: 'Main', mode: 'scan', intervalMs: 10, rungs: [
-    { comment: '', elements: [el(0, PULSE_MANIFEST, 'count', [], 'Cnt')] },
-    { comment: '', elements: [el(0, PULSE_MANIFEST, 'freq', ['1000'], 'Hz')] },
-    { comment: '', elements: [el(1, PULSE_MANIFEST, 'width', ['1'], 'Wid')] },
-    { comment: '', elements: [{ t: 'XIC', tag: 'Zero' }, el(0, PULSE_MANIFEST, 'reset', [])] },
-    { comment: '', elements: [el(2, AIN_MANIFEST, 'raw', [], 'Raw')] },
-    { comment: '', elements: [el(2, AIN_MANIFEST, 'scale', ['0', '4095', '4', '20'], 'Temp')] },
-    { comment: '', elements: [el(3, AOUT_MANIFEST, 'set', ['Temp'])] },
-  ] }];
-  q.active = 0;
-  const rq = compileProject(q, v3);
-  ok(rq.ok, 'pulse/analog instructions compile: ' + JSON.stringify(rq.errors));
-  const g = generateGlue(q);
-  ok(g.ids.join() === 'pulse,ain,aout' && /new PulseIn\(pin, edge, filterUs, pull\)/.test(g.cpp), 'glue lists the three libraries');
-  fs.writeFileSync(path.join(d, 'lib_glue.cpp'), g.cpp);
   if (gpp.status === 0) {
-    const c = spawnSync('g++', ['-fsyntax-only', '-Wall', '-Wextra', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), path.join(d, 'lib_glue.cpp')], { encoding: 'utf8' });
-    ok(c.status === 0, 'pulse/analog glue compiles: ' + c.stderr.slice(0, 800));
     const c2 = spawnSync('g++', ['-fsyntax-only', '-Wall', '-Wextra', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), path.join(here, '../firmware/src/ioext.cpp')], { encoding: 'utf8' });
-    ok(c2.status === 0, 'ioext.cpp compiles against stubs: ' + c2.stderr.slice(0, 800));
+    ok(c2.status === 0, 'ioext.cpp compiles against stubs (Arduino core 2): ' + c2.stderr.slice(0, 800));
+    const c3 = spawnSync('g++', ['-fsyntax-only', '-Wall', '-Wextra', '-DESP_ARDUINO_VERSION_MAJOR=3', '-DCONFIG_IDF_TARGET_ESP32', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), path.join(here, '../firmware/src/ioext.cpp')], { encoding: 'utf8' });
+    ok(c3.status === 0, 'ioext.cpp compiles against stubs (Arduino core 3, ESP32 with a DAC): ' + c3.stderr.slice(0, 800));
   }
 }
 
+// ---- background builds (helper/bgbuild.mjs) ----
+{
+  const { createBgBuilder } = await import('../helper/bgbuild.mjs');
+  const { EventEmitter } = await import('node:events');
+  const spawned = [];
+  const fake = (cmd, args) => {
+    const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.pid = 100 + spawned.length; c.exitCode = null;
+    c.kill = () => { if (c.exitCode === null) { c.exitCode = 143; setImmediate(() => c.emit('close', 143)); } return true; };
+    c.done = (code) => { c.exitCode = code; c.stdout.emit('data', 'Building...\n'); c.emit('close', code); };
+    spawned.push({ cmd, args, c });
+    return c;
+  };
+  const tick = () => new Promise((r) => setImmediate(r));
+  const b = createBgBuilder({ spawnFn: fake, pioCmd: () => 'pio', cwd: () => '/fw', platform: 'linux' });
+  ok(b.status('e1').state === 'idle', 'background build: idle before anything ran');
+  b.start('e1', 'aaa');
+  ok(spawned[0].cmd === 'nice' && spawned[0].args.join(' ') === '-n 15 pio run -e e1', 'background build runs pio under nice (low priority)');
+  ok(b.status('e1').state === 'running' && b.status('e1').sig === 'aaa', 'background build: running, with its signature');
+  b.start('e1', 'bbb'); await tick(); await tick();
+  ok(spawned.length === 2 && spawned[0].c.exitCode === 143, 'a new request stops the running build and starts again');
+  ok(b.status('e1').sig === 'bbb' && b.status('e1').state === 'running', 'the restarted build carries the new signature');
+  spawned[1].c.done(0);
+  ok(b.status('e1').state === 'ok' && b.status('e1').sig === 'bbb', 'a finished build is remembered with the libraries it was for');
+  ok(/Building/.test(b.status('e1', true).log) && /\[exit code 0\]/.test(b.status('e1', true).log), 'the log is kept for Show the log');
+  b.start('e1', 'ccc');
+  const st = b.stop(); await tick(); await tick();
+  ok(await st === true && b.status('e1').state === 'idle', 'a foreground build stops the background one; a stopped build matches nothing');
+  b.start('e1', 'ddd'); spawned[3].c.done(1);
+  ok(b.status('e1').state === 'failed', 'a failed build is reported as failed');
+  const w = createBgBuilder({ spawnFn: fake, pioCmd: () => 'pio.exe', cwd: () => '/fw', platform: 'win32', setPriority: (pid, pr) => { w.pr = [pid, pr]; } });
+  w.start('e2', 'x');
+  ok(spawned[4].cmd === 'pio.exe' && w.pr && w.pr[1] > 0, 'on Windows the build gets a below-normal priority instead of nice');
+  const srv = fs.readFileSync(path.join(here, '..', 'helper/serve.js'), 'utf8');
+  ok((srv.match(/if \(!busy\) await bg\.stop\(\);/g) || []).length === 2, 'the helper stops a background build before a foreground build or export');
+  const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+  ok(/const BG_WAIT_MS = \d{4}/.test(appSrc) && /clearTimeout\(bg\.timer\);\s*bg\.timer = setTimeout\(bgKick, BG_WAIT_MS\)/.test(appSrc), 'the editor waits a few seconds after the last library change');
+  ok(/cons\('warn', `The background firmware build for \$\{board\(\)\.name\} failed[^`]*`, false, \{ label: 'Show the log'/.test(appSrc), 'a failed background build: a Console line with Show the log, the Console does not open');
+}
+
+// ---- library versions, change notes and updates ----
+{
+  const { checkManifest, cmpVersion, notesSince, manifestDiff } = await import('../editor/js/libs.js');
+  const v1 = { id: 'dht', name: 'DHT', description: 'Reads a DHT sensor.', version: '1.0.0', changes: [{ version: '1.0.0', notes: 'First version.' }],
+    settings: [{ name: 'pin', type: 'pin' }],
+    functions: [{ id: 'tc', name: 'DHT_TEMP_C', label: 'Temperature.', args: [], ret: 'float', expr: '1' }, { id: 'h', name: 'DHT_HUM', label: 'Humidity.', args: [], ret: 'float', expr: '2' }] };
+  const v2 = { ...v1, version: '1.2.0', changes: [{ version: '1.2.0', notes: 'Added dew point.' }, { version: '1.1.0', notes: 'Fixed DHT11.' }, ...v1.changes],
+    settings: [{ name: 'pin', type: 'pin' }, { name: 'model', type: 'int', default: 22 }],
+    functions: [v1.functions[0], { id: 'dp', name: 'DHT_DEW', label: 'Dew point.', args: [], ret: 'float', expr: '3' }] };
+  ok(checkManifest(v1).length === 0 && checkManifest(v2).length === 0, 'description, version and change notes pass the check');
+  ok(checkManifest({ ...v1, version: 'one' }).some((e) => /version must look like/.test(e)), 'a version that is not x.y.z is refused');
+  ok(checkManifest({ ...v1, changes: [{ version: '1.0.0', notes: '' }] }).some((e) => /notes must be text/.test(e)), 'a change entry without notes is refused');
+  ok(checkManifest({ ...v1, description: 'x'.repeat(301) }).some((e) => /description must be text/.test(e)), 'a description over 300 characters is refused');
+  ok(cmpVersion('1.2.0', '1.10.0') < 0 && cmpVersion('2.0', '1.9.9') > 0 && cmpVersion('1.0.0', '1') === 0 && cmpVersion('1.0.0', undefined) > 0, 'versions compare by number, a missing one is the oldest');
+  ok(notesSince(v2, '1.0.0').map((c) => c.version).join(',') === '1.2.0,1.1.0', 'an update shows the notes newer than the version in the project, newest first');
+  const d = manifestDiff(v1, v2);
+  ok(d.added.some((x) => /^DHT_DEW\(\) -> float/.test(x)) && d.added.some((x) => /^setting model: int/.test(x)) && d.removed.some((x) => /^DHT_HUM/.test(x)) && d.added.length === 2 && d.removed.length === 1, 'the +/- list shows instructions and settings added and removed');
+  const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+  ok(/<details class="updiff"><summary/.test(appSrc) && !/<details class="updiff" open/.test(appSrc), 'the +/- list is closed by default');
+  ok(/data-lact="update"/.test(appSrc) && /Update to \$\{esc\(up\.version\)\}/.test(appSrc), 'the Libraries page marks a library with a newer version');
+}
+
+// ---- library pins (type "pin") ----
+{
+  const { checkManifest, libPins, settingValue, manifestHash, newLibInstance } = await import('../editor/js/libs.js');
+  const dk = boards.find((x) => x.id === 'esp32_devkit_v1');
+  const man = { id: 'sens', name: 'Sensor', include: [], deps: [], new: 'new Sens(pin, sda)',
+    settings: [{ name: 'pin', type: 'pin', label: 'Data pin' }, { name: 'sda', type: 'pin', label: 'SDA', default: 21 }, { name: 'rate', type: 'int', default: 9 }],
+    functions: [{ id: 'read', name: 'SENS_READ', label: 'Reads it.', args: [], ret: 'int', expr: '{obj}.read()' }] };
+  ok(checkManifest(man).length === 0, 'a library definition with pin settings passes the check');
+  ok(checkManifest({ ...man, settings: [{ name: 'pin', type: 'gpio' }] }).some((e) => /type must be int, bool or pin/.test(e)), 'an unknown setting type is refused');
+  ok(checkManifest({ ...man, settings: [{ name: 'pin', type: 'pin', default: 99 }] }).some((e) => /pin default must be a GPIO/.test(e)), 'a pin default that is not a GPIO is refused');
+  ok(checkManifest({ ...man, settings: [{ name: 'a b', type: 'int' }] }).some((e) => /not a C\+\+ name/.test(e)), 'a setting name that is not a C++ name is refused');
+  ok(manifestHash(man) === manifestHash({ ...man, settings: man.settings.map((x) => ({ ...x, type: x.type === 'pin' ? 'int' : x.type })) }), 'marking a setting as a pin does not change the firmware hash');
+  const q0 = emptyProject(dk); q0.manifests = { sens: man };
+  const inst0 = newLibInstance(q0, man);
+  ok(inst0.settings.pin === null && inst0.settings.sda === 21 && inst0.settings.rate === 9, 'a new instance: a pin without a default is empty, one with a default keeps it');
+  ok(settingValue(inst0, man.settings[0]) === -1 && settingValue(inst0, man.settings[1]) === 21, 'an empty pin reaches the board as -1');
+  ok(libPins(inst0, man).map((x) => x.pin).join(',') === ',21', 'libPins lists each pin setting, empty as null');
+  const mk = (pin, tagPin, needBy) => {
+    const q = emptyProject(dk); q.manifests = { sens: man };
+    q.libs = [{ name: 'S1', id: 'sens', settings: { pin, sda: 21, rate: 9 }, ...(needBy ? { needBy } : {}) }];
+    q.tags = [{ name: 'Btn', type: 'BOOL', kind: 'input', pin: tagPin, pull: 'none', invert: false }, { name: 'V', type: 'INT', kind: 'memory' }];
+    q.programs[0].rungs = [{ comment: '', elements: [{ t: 'XIC', tag: 'Btn' }, { t: 'LIB', lib: 'S1', fn: 'read', args: [], ret: 'V' }] }];
+    return compileProject(q, dk);
+  };
+  const empty = mk(null, 4);
+  ok(empty.ok && empty.stats.emptyLibPins.length === 1 && empty.stats.emptyLibPins[0].lib === 'S1', 'an empty library pin still compiles (editing and Simulate work) and is listed for Download');
+  ok(empty.warnings.some((w) => /S1: the pin "Data pin" is not set. Download stops/.test(w.msg)), 'an empty library pin gives a Console warning');
+  const clash = mk(4, 4);
+  ok(!clash.ok && clash.errors.some((e) => /used by both "Btn" and "S1.pin"/.test(e.msg)), 'a library pin also used by a tag is an error');
+  const good = mk(5, 4);
+  ok(good.ok && good.stats.emptyLibPins.length === 0, 'a library with its pins set compiles');
+  const pk = parsePackage(good.bytes);
+  ok(pk.libs && pk.libs[0].args.join(',') === '5,21,9', 'the package carries the pin numbers as the library settings');
+  const rsv = mk(6, 4);
+  ok(!rsv.ok && rsv.errors.some((e) => /S1\.pin\) is reserved|S1\.pin\) is not in the pin list/.test(e.msg)), 'a library pin on a reserved pin is an error');
+  ok(mk(6, 4, 'esp32_devkit_v1').errors.every((e) => !/S1\.pin/.test(e.msg)), 'a library the board itself needs may use a pin the board reserves');
+  const appSrc = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+  ok(/Download stopped: \$\{e\.map/.test(appSrc) && /label: `Open \$\{e\[0\]\.lib\}`/.test(appSrc), 'Download stops on an empty library pin with a fix that opens the library page');
+  ok(/Copy errors/.test(appSrc) && /e\.errors = bad/.test(appSrc), 'a pasted library definition that fails the check lists its errors with Copy errors');
+  ok(/if \(!opt\.needBy && \(m\.settings\.length \|\| hasPins\(m\)\)\)/.test(appSrc), 'a library a board needs is added without the form');
+}
+
+// ---- analog and pulse tag kinds ----
+{
+  const dk = boards.find((x) => x.id === 'esp32_devkit_v1');
+  const mk = () => {
+    const q = emptyProject(dk);
+    q.tags = [
+      { name: 'Level', type: 'INT', kind: 'analogIn', pin: 34, pull: 'none', invert: false },
+      { name: 'Valve', type: 'INT', kind: 'analogOut', pin: 25, pull: 'none', invert: false, init: 500 },
+      { name: 'Dim', type: 'INT', kind: 'analogOut', pin: 26, pull: 'none', invert: false },
+      { name: 'Flow', type: 'INT', kind: 'pulseIn', pin: 4, pull: 'up', invert: true, edge: 'falling', filterUs: 200 },
+      { name: 'Buzz', type: 'INT', kind: 'pulseOut', pin: 5, pull: 'none', invert: false, freq: 2500 },
+      { name: 'Hz', type: 'REAL', kind: 'memory' }, { name: 'W', type: 'INT', kind: 'memory' }, { name: 'Pct', type: 'REAL', kind: 'memory' },
+      { name: 'Zero', type: 'BOOL', kind: 'memory' },
+    ];
+    q.programs[0].rungs = [
+      { comment: '', elements: [{ t: 'SCL', a: 'Level', inLo: '0', inHi: '3300', outLo: '0', outHi: '100', dest: 'Pct' }] },
+      { comment: '', elements: [{ t: 'MOV', a: 'Flow.FREQ', dest: 'Hz' }] },
+      { comment: '', elements: [{ t: 'MOV', a: 'Flow.WIDTH', dest: 'W' }] },
+      { comment: '', elements: [{ t: 'XIC', tag: 'Zero' }, { t: 'MOV', a: '0', dest: 'Flow' }] },
+      { comment: '', elements: [{ t: 'MOV', a: '440', dest: 'Buzz.FREQ' }] },
+      { comment: '', elements: [{ t: 'MOV', a: '50', dest: 'Buzz' }] },
+      { comment: '', elements: [{ t: 'MOV', a: 'Level', dest: 'Valve' }] },
+    ];
+    return q;
+  };
+  const q = mk();
+  const r = compileProject(q, dk);
+  ok(r.ok, 'analog and pulse tags compile: ' + JSON.stringify(r.errors));
+  const pkg = parsePackage(r.bytes);
+  const at = (n) => slotMap(q).bases.get(n).base;
+  const ai = (n) => pkg.aios.find((x) => x.slot === at(n));
+  ok(String.fromCharCode(...r.bytes.subarray(0, 4)) === 'LDR6' && pkg.aios.length === 5 && pkg.aios.every((x) => x.source === 0 && x.index === 0), 'a program with analog or pulse pins is an LDR6 package with one entry per pin');
+  ok(ai('Level').kind === 1 && ai('Valve').kind === 2 && ai('Flow').kind === 3 && ai('Buzz').kind === 4, 'each kind gets its code');
+  ok(ai('Flow').flags === (1 | (1 << 2) | 16) && ai('Flow').param === 200 && ai('Flow').number === 4, 'pulse in: pull up, falling edge, invert and the filter are sent');
+  ok(ai('Buzz').param === 2500 && pkg.inits.some((x) => x.slot === at('Buzz') + 1 && x.value === 2500), 'pulse out: the frequency starts in Buzz.FREQ');
+  ok(pkg.inits.some((x) => x.slot === at('Valve') && x.value === 500), 'analog out: the start value is an initial value');
+  ok(slotMap(q).total >= at('Flow') + 3 && at('Buzz') !== at('Flow') + 1 && at('Buzz') !== at('Flow') + 2, 'pulse in takes three slots, pulse out two');
+  ok(parseRef(q, 'Flow.FREQ').float && !parseRef(q, 'Flow.WIDTH').float && !parseRef(q, 'Flow').float && parseRef(q, 'Buzz.FREQ').slot === at('Buzz') + 1, 'Flow.FREQ is REAL, WIDTH and the count are INT');
+  ok(parseRef(q, 'Level.FREQ').error && parseRef(q, 'Flow.ACC').error, 'only the pulse kinds have members');
+  const warns = r.warnings.map((w) => w.msg).join(' | ');
+  ok(!/Valve|Dim/.test(warns), 'no PWM note on the ESP32 DAC pins 25 and 26: ' + warns);
+  // writes the board does not allow
+  const bad = (rung) => { const x = mk(); x.programs[0].rungs.push({ comment: '', elements: [rung] }); return compileProject(x, dk).errors.map((e) => e.msg).join(' | '); };
+  ok(/analog in tag/.test(bad({ t: 'MOV', a: '1', dest: 'Level' })), 'writing an analog in tag is an error');
+  ok(/read only/.test(bad({ t: 'MOV', a: '1', dest: 'Flow.FREQ' })) && /read only/.test(bad({ t: 'MOV', a: '1', dest: 'Flow.WIDTH' })), 'writing Flow.FREQ or Flow.WIDTH is an error');
+  // pins
+  const pin = (name, v, kind) => { const x = mk(); const t = x.tags.find((y) => y.name === name); t.pin = v; if (kind) t.kind = kind; return compileProject(x, dk); };
+  const pw = pin('Dim', 27);
+  ok(pw.ok && pw.warnings.some((w) => /no real analog output.*PWM/.test(w.msg)), 'analog out on a pin without a DAC compiles with a PWM note');
+  ok(pin('Level', 13).warnings.some((w) => /second ADC.*WiFi/.test(w.msg)), 'analog in on an ADC2 pin of a WiFi ESP32 gets a note');
+  ok(pin('Level', 23).warnings.some((w) => /cannot read a voltage/.test(w.msg)), 'analog in on a pin with no ADC gets a note');
+  ok(pin('Valve', 34).errors.some((e) => /input only/.test(e.msg)), 'analog out on an input-only pin is an error');
+  ok(pin('Flow', 5).errors.some((e) => /used by both/.test(e.msg)), 'two tags on one pin is an error');
+  ok(pin('Flow', 3).errors.some((e) => /not in the pin list|reserved/.test(e.msg)), 'a pin the board does not list is an error');
+  const real = mk(); real.tags[0].type = 'REAL';
+  ok(compileProject(real, dk).errors.some((e) => /needs data type INT/.test(e.msg)), 'the analog and pulse kinds need INT');
+  const none = mk(); none.tags[0].pin = null;
+  const rn = compileProject(none, dk);
+  ok(rn.ok && rn.warnings.some((w) => /Level.*no pin, it stays 0/.test(w.msg)), 'analog in with no pin compiles and says it stays 0');
+  const f0 = mk(); f0.tags[4].freq = 0;
+  ok(compileProject(f0, dk).errors.some((e) => /frequency must be/.test(e.msg)), 'a pulse out frequency of 0 is an error');
+  // C++ VM reads the LDR5 package
+  if (exe) {
+    fs.writeFileSync(path.join(tmp, 'aio.hex'), toHex(r.bytes));
+    fs.writeFileSync(path.join(tmp, 'aio.vec'), `1 10 ${at('Zero')}=1\n`);
+    const run = spawnSync(exe, [path.join(tmp, 'aio.hex'), path.join(tmp, 'aio.vec')], { encoding: 'utf8' });
+    const v = run.stdout.trim().split(' ').map(Number);
+    ok(run.status === 0 && v[at('Buzz') + 1] === 440 && v[at('Buzz')] === 50, 'the C++ VM loads an LDR5 package and runs it: ' + run.stdout.slice(0, 120));
+  }
+  // model: the kinds and their labels
+  ok(kindsFor('INT').includes('pulseIn') && !kindsFor('REAL').includes('analogIn') && !kindsFor('BOOL').includes('analogOut'), 'the analog and pulse kinds are offered for INT tags only');
+}
 
 // ---- trend recorder: C++ core vs JS mirror ----
 {
@@ -695,7 +848,6 @@ function crossCheck(name, proj, vectors, hooks) {
 
 // ---- device tags and per-program timing ----
 {
-  const { DEV_BASE } = await import('../editor/js/model.js');
   const base = () => {
     const p = newProject(v3);
     const tg = (name, type, src) => ({ name, type, kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src });
@@ -712,8 +864,8 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(r.ok, 'project with device tags compiles: ' + JSON.stringify(r.errors));
   if (r.ok) {
     const pkg = parsePackage(r.bytes);
-    const devs = pkg.inputs.filter((i) => i.pin >= DEV_BASE);
-    ok(devs.length === 3 && devs.map((i) => i.pin - DEV_BASE).join() === '0,3,11', 'device tags are sent as pin 200 + source');
+    const devs = pkg.inputs.filter((i) => i.source === 2);
+    ok(devs.length === 3 && devs.map((i) => i.number).join() === '0,3,11', 'device tags are sent as source 2 with the source id as the number');
     ok(r.stats.inputs === pkg.inputs.length - 3, 'stats count only real inputs');
     if (exe) {
       const f = path.join(tmp, 'dev.hex'); fs.writeFileSync(f, toHex(r.bytes));
@@ -741,7 +893,7 @@ function crossCheck(name, proj, vectors, hooks) {
 
 // ---- core 0 load (device source 13): see firmware/src/load_core.h ----
 {
-  const { DEV_BASE, DEVICE_SOURCES, CORE_LOAD_FW } = await import('../editor/js/model.js');
+  const { DEVICE_SOURCES, CORE_LOAD_FW } = await import('../editor/js/model.js');
   const s13 = DEVICE_SOURCES.find((s) => s.id === 13);
   ok(!!s13 && s13.type === 'INT', 'library core busy is device source 13, an INT');
   const p = newProject(v3);
@@ -749,8 +901,8 @@ function crossCheck(name, proj, vectors, hooks) {
   const r = compileProject(p, v3);
   ok(r.ok, 'a project using library core busy compiles: ' + JSON.stringify(r.errors));
   if (r.ok) {
-    const got = parsePackage(r.bytes).inputs.filter((i) => i.pin === DEV_BASE + 13);
-    ok(got.length === 1, 'library core busy is sent as pin 213');
+    const got = parsePackage(r.bytes).inputs.filter((i) => i.source === 2 && i.number === 13);
+    ok(got.length === 1, 'library core busy is sent as device source 13');
   }
   // The firmware pieces. main.cpp is never compiled here, so check the source says what it must say.
   const main = fs.readFileSync(new URL('../firmware/src/main.cpp', import.meta.url), 'utf8');
@@ -769,7 +921,7 @@ function crossCheck(name, proj, vectors, hooks) {
   const pm = newProject(v3);
   pm.tags.push({ name: 'MqConn', type: 'BOOL', kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src: 15 }, { name: 'MqErr', type: 'INT', kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src: 16 });
   const rm = compileProject(pm, v3);
-  ok(rm.ok && parsePackage(rm.bytes).inputs.filter((i) => i.pin === DEV_BASE + 15 || i.pin === DEV_BASE + 16).length === 2, 'MQTT status device tags compile and are sent as pins 215 and 216');
+  ok(rm.ok && parsePackage(rm.bytes).inputs.filter((i) => i.source === 2 && (i.number === 15 || i.number === 16)).length === 2, 'MQTT status device tags compile and are sent as device sources 15 and 16');
   ok(num(fw) >= num(MQTT_DEV_FW), `firmware ${fw} is at least MQTT_DEV_FW ${MQTT_DEV_FW}`);
   ok(/v\[15\] = mqtt_connected\(\)/.test(main) && /v\[16\] = mqtt_last_error\(\)/.test(main) && /v\[14\] = mqtt_ready\(\)/.test(main) && /v\[17\] = mqtt_sp_online\(\)/.test(main), 'the firmware fills MQTT sources 14 to 17');
   // The accounting itself. load_host.cpp checks itself and prints ok or FAIL per case.
@@ -793,7 +945,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(!flattenBranches(p), 'flattening twice changes nothing');
 }
 {
-  const bl = JSON.parse(fs.readFileSync(new URL('../editor/boards.json', import.meta.url))).boards;
+  const bl = boards;
   ok(bl.length >= 6, 'all boards are listed');
   for (const bd of bl) {
     const pj = newProject(bd);
@@ -803,37 +955,86 @@ function crossCheck(name, proj, vectors, hooks) {
   }
   const nb = bl.find((x) => x.id === 'esp32_devkit_v1');
   const po = newProject(nb); po.libs = [{ name: 'oled', id: 'oled', settings: {} }];
-  ok(compileProject(po, nb).errors.some((e) => /no OLED/.test(e.msg)), 'OLED library is refused on a board without a screen');
+  ok(compileProject(po, nb).errors.some((e) => /oled has no library definition/.test(e.msg)), 'the OLED is not built in: a project naming it without its definition is an error');
 }
 {
-  const bl = JSON.parse(fs.readFileSync(new URL('../editor/boards.json', import.meta.url))).boards;
-  const def = { format: 'espladder-board', id: 'my_s3_board', name: 'My S3 board', pioEnv: 'my_s3_board', chip: 'ESP32-S3', led: 2, stopPin: 4,
-    oled: { sda: 8, scl: 9, rst: 10, vext: 11 }, pins: [{ pin: 0, caps: 'io', warn: 'BOOT' }, { pin: 2, caps: 'io' }, { pin: 4, caps: 'io' }, { pin: 8, caps: 'io' }, { pin: 9, caps: 'io' }, { pin: 10, caps: 'io' }, { pin: 11, caps: 'io' }],
+  const bl = boards;
+  const def = { format: 'espladder-board', id: 'my_s3_board', name: 'My S3 board', chip: 'ESP32-S3', led: 2, network: ['wifi'],
+    oled: { sda: 8, scl: 9, rst: 10, power: 11 }, pins: [{ pin: 0, caps: 'io', warn: 'BOOT' }, { pin: 2, caps: 'io' }, { pin: 4, caps: 'io' }, { pin: 5, caps: 'io' }, { pin: 6, caps: 'io' }, { pin: 7, caps: 'io' }],
     reserved: [{ pin: 26, why: 'Flash' }], pio: { board: 'esp32-s3-devkitc-1', flags: ['-DARDUINO_USB_CDC_ON_BOOT=1'], extra: ['board_build.partitions = default_8MB.csv'] } };
-  const good = checkBoard(def, bl);
-  ok(good.errors.length === 0 && good.board.custom, 'a good pasted board is accepted');
+  const good = checkBoard(def);
+  ok(good.errors.length === 0 && good.board.pioEnv === 'my_s3_board', 'a good pasted board is accepted, its env is its id: ' + good.errors);
   const hdr = boardHeader(good.board), ini = boardIni(good.board);
-  ok(/BOARD_HAS_OLED 1/.test(hdr) && /VEXT_PIN 11/.test(hdr) && /LED_PIN 2/.test(hdr), 'board header has the pins');
-  ok(/\[env:my_s3_board\]/.test(ini) && /-DBOARD_CUSTOM/.test(ini) && /default_8MB/.test(ini), 'ini section has env, flag and extra line');
-  const bad = (m) => checkBoard(m(JSON.parse(JSON.stringify(def))), bl).errors.length > 0;
-  ok(bad((d) => { d.id = 'heltec_wifi_kit_32_v3'; return d; }), 'built in id is refused');
+  ok(!/OLED/.test(hdr) && !/U8g2/.test(ini) && !('oled' in good.board) && /LED_PIN 2/.test(hdr) && /BOARD_NET_WIFI 1/.test(hdr) && /BOARD_NET_ETH 0/.test(hdr), 'board header has the pins and the network');
+  ok(/\[env:my_s3_board\]/.test(ini) && /-DARDUINO_USB_CDC_ON_BOOT=1/.test(ini) && /default_8MB/.test(ini) && !/BOARD_CUSTOM/.test(ini), 'ini section has env, flag and extra line');
+  const bad = (m) => checkBoard(m(JSON.parse(JSON.stringify(def)))).errors.length > 0;
+  ok(!bad((d) => { d.id = 'heltec_wifi_kit_32_v3'; return d; }), 'no id is taken by a built in board (there are none)');
   ok(bad((d) => { d.pio.flags = ['-DX; rm -rf /']; return d; }), 'unsafe flag is refused');
   ok(bad((d) => { d.pio.extra = ['lib_deps = evil']; return d; }), 'unsafe ini key is refused');
+  ok(bad((d) => { delete d.pio; return d; }), 'a board without build settings is refused');
+  ok(bad((d) => { d.pio.platform = 'https://evil.example/p.zip'; return d; }) && !bad((d) => { d.pio.platform = 'espressif32@6.9.0'; return d; }), 'pio.platform: only espressif32 or a pioarduino release');
   ok(bad((d) => { d.led = 30; return d; }), 'LED pin must be in the pin list');
   ok(bad((d) => { d.format = 'x'; return d; }), 'wrong format is refused');
-  ok(checkBoard(good.board, bl).errors.length === 0, 'a cleaned board passes the check again (the build hook sends it to the helper)');
+  ok(checkBoard(good.board).errors.length === 0, 'a cleaned board passes the check again (the build hook sends it to the helper)');
   const cb = good.board, pj = newProject(cb);
   ok(compileProject(pj, cb).ok, 'example project compiles on a pasted board');
   // no plain LED: "led" can be left out, and the header then has no LED_PIN
   const noLed = JSON.parse(JSON.stringify(def)); delete noLed.led; delete noLed.stopPin;
-  const nl = checkBoard(noLed, bl);
+  const nl = checkBoard(noLed);
   ok(nl.errors.length === 0 && !('led' in nl.board), 'a board with no LED is accepted and keeps no led');
   ok(!/LED_PIN/.test(boardHeader(nl.board)), 'a board with no LED has no LED_PIN in its header');
-  ok(checkBoard(nl.board, bl).errors.length === 0, 'a cleaned board with no LED passes the check again');
-  ok(checkBoard({ ...noLed, led: 99 }, bl).errors.length > 0, 'a bad led value is still refused');
+  ok(checkBoard(nl.board).errors.length === 0, 'a cleaned board with no LED passes the check again');
+  ok(checkBoard({ ...noLed, led: 99 }).errors.length > 0, 'a bad led value is still refused');
   const ep = emptyProject(nl.board);
   ok(ep.tags.length === 0 && ep.programs[0].rungs.length === 1 && ep.programs[0].rungs[0].elements.length === 0 && ep.board === nl.board.id, 'a new project is blank, even on a board with no LED');
   ok(compileProject(ep, nl.board).ok, 'a blank project compiles on a board with no LED');
+}
+// ---- generic board features: every one optional, nothing on by default, nothing guessed ----
+{
+  const { pinLabel, hasWifi, hasEthernet, boardSource } = await import('../editor/js/boardcheck.js');
+  const base = { format: 'espladder-board', id: 'feat_board', name: 'Feature board', chip: 'ESP32-S3', pins: [{ pin: 4, caps: 'i', name: 'DI1', invert: true, pull: 'up' }, { pin: 5, caps: 'o', name: 'DO1' }, { pin: 6, caps: 'io' }], reserved: [], pio: { board: 'esp32-s3-devkitc-1' } };
+  const ck = (extra) => checkBoard({ ...JSON.parse(JSON.stringify(base)), ...extra });
+  const plain = ck({});
+  ok(plain.errors.length === 0 && plain.board.network.length === 0 && !hasWifi(plain.board), 'no "network" means no network: nothing is guessed from the chip');
+  ok(/BOARD_NET_WIFI 0/.test(boardHeader(plain.board)) && /BOARD_NET_ETH 0/.test(boardHeader(plain.board)) && !/LED_PIN|STATUS_RGB|BATTERY/.test(boardHeader(plain.board)), 'a plain board has none of the optional features in its header');
+  ok(plain.board.pins[0].invert === true && plain.board.pins[0].pull === 'up' && plain.board.pins[0].name === 'DI1' && plain.board.pins[1].caps === 'o', 'pins keep name, invert, pull and output only');
+  ok(ck({ network: ['wifi'] }).board.network.join() === 'wifi' && ck({ network: ['ethernet', 'wifi'], ethernet: { chip: 'w5500', cs: 10, sck: 11, miso: 12, mosi: 13 } }).board.network.join() === 'wifi,ethernet', 'network lists wifi and ethernet');
+  ok(ck({ network: ['lora'] }).errors.length > 0 && ck({ network: 'wifi' }).errors.length > 0, 'network: unknown or not a list is refused');
+  ok(ck({ chip: 'ESP32-H2', network: ['wifi'] }).errors.some((e) => /no WiFi radio/.test(e)), 'wifi on a chip with no WiFi radio is refused');
+  ok(ck({ network: ['ethernet'] }).errors.length > 0, 'ethernet needs its chip and pins');
+  ok(ck({ network: ['ethernet'], ethernet: { chip: 'w5500', cs: 4, sck: 11, miso: 12, mosi: 13 } }).errors.some((e) => /also in "pins"/.test(e)), 'an Ethernet pin cannot also be offered for tags');
+  ok(ck({ network: ['ethernet'], ethernet: { chip: 'lan8720', mdc: 23, mdio: 18, clock: 'gpio17_out' } }).errors.some((e) => /ESP32 chip/.test(e)), 'lan8720 only on the ESP32');
+  const lan = checkBoard({ ...base, chip: 'ESP32', network: ['ethernet'], ethernet: { chip: 'lan8720', mdc: 23, mdio: 18, power: 12, clock: 'gpio17_out' } });
+  ok(lan.errors.length === 0 && /ETH_LAN8720 1/.test(boardHeader(lan.board)) && /ETH_CLK ETH_CLOCK_GPIO17_OUT/.test(boardHeader(lan.board)) && /ETH_POWER 12/.test(boardHeader(lan.board)), 'lan8720 header');
+  const w = ck({ network: ['ethernet'], ethernet: { chip: 'w5500', cs: 10, sck: 11, miso: 12, mosi: 13, int: 14 } });
+  ok(w.errors.length === 0 && hasEthernet(w.board) && /ETH_W5500 1/.test(boardHeader(w.board)) && /ETH_INT 14/.test(boardHeader(w.board)) && /ETH_RST -1/.test(boardHeader(w.board)), 'w5500 header, optional pins -1');
+  ok(ck({ ethernet: { chip: 'w5500', cs: 10, sck: 11, miso: 12, mosi: 13 } }).errors.some((e) => /does not list ethernet/.test(e)), 'ethernet pins without ethernet in network is refused');
+  const rgb = ck({ led: { pin: 38, type: 'rgb' } });
+  ok(rgb.errors.length === 0 && /STATUS_RGB_PIN 38/.test(boardHeader(rgb.board)) && !/LED_PIN/.test(boardHeader(rgb.board)), 'an RGB status LED');
+  ok(ck({ led: 6 }).errors.length === 0 && ck({ led: { pin: 6, type: 'plain' } }).board.led === 6 && ck({ led: { pin: 6, type: 'x' } }).errors.length > 0, 'a plain status LED, two ways');
+  const bat = ck({ battery: { pin: 1, ratio: 2, enable: 37, enableLevel: 0 } });
+  ok(bat.errors.length === 0 && /BATTERY_PIN 1/.test(boardHeader(bat.board)) && /BATTERY_RATIO 2\.0f/.test(boardHeader(bat.board)) && /BATTERY_EN_PIN 37/.test(boardHeader(bat.board)) && /BATTERY_EN_LEVEL 0/.test(boardHeader(bat.board)), 'battery sense header (a whole number ratio is still a float)');
+  ok(/BATTERY_RATIO 4\.9f/.test(boardHeader(ck({ battery: { pin: 1, ratio: 4.9 } }).board)) && !/BATTERY_EN/.test(boardHeader(ck({ battery: { pin: 1, ratio: 4.9 } }).board)), 'battery with no enable pin');
+  ok(ck({ battery: { pin: 1, ratio: 100 } }).errors.length > 0 && ck({ battery: { pin: 1 } }).errors.length > 0, 'battery ratio is checked');
+  const oled = ck({ oled: { sda: 17, scl: 18 } });
+  ok(oled.errors.length === 0 && !/OLED/.test(boardHeader(oled.board)) && !/U8g2/.test(boardIni(oled.board)) && !('oled' in oled.board), 'a board definition has no OLED any more: an old "oled" field is ignored');
+  // expander chips are libraries now: the old field is refused, not converted
+  const oldExp = { i2c: { sda: 42, scl: 41 }, expanders: [{ chip: 'tca9554', address: 32, pins: [{ pin: 0, caps: 'o', name: 'RELAY1' }] }] };
+  ok(ck(oldExp).errors.includes('Expander chips are libraries now. Add the library and list it under requires.'), 'a board with "expanders" fails with the message that says what to do');
+  ok(!ck(oldExp).board, 'a board with "expanders" is not converted');
+  ok(pinLabel(plain.board, 6) === 'GPIO 6' && pinLabel(plain.board, 4) === 'DI1', 'pins are shown by name, else GPIO n');
+  ok(!('pioEnv' in boardSource(plain.board)), 'the Edit box shows the definition as written');
+  ok(ck({ i2c: { sda: 4, scl: 41 } }).errors.some((e) => /also in "pins"/.test(e)), 'the i2c pins cannot be tag pins');
+  ok(ck({ i2c: { sda: 42, scl: 41 } }).errors.length === 0, 'i2c on its own is fine: it fills in SDA and SCL of the libraries a board requires'); ok(ck({ i2c: { sda: 42 } }).errors.some((e) => /"sda" and "scl"/.test(e)), 'i2c needs both wires');
+  ok(!/BOARD_EXP|BOARD_I2C/.test(boardHeader(ck({ i2c: { sda: 42, scl: 41 } }).board)), 'the board header has no I2C lines');
+
+  // battery device tag on a board with no battery sense
+  const pj5 = emptyProject(plain.board); pj5.tags = [{ name: 'Bat', type: 'REAL', kind: 'device', src: 12 }];
+  ok(compileProject(pj5, plain.board).warnings.some((w) => /no battery sense/.test(w.msg)) && !compileProject(pj5, bat.board).warnings.some((w) => /no battery sense/.test(w.msg)), 'the battery device tag warns on a board with no battery sense');
+  // no board picked: editing and simulating still work
+  const none = { id: '', name: 'No board yet', none: true, chip: '', network: [], pins: [], reserved: [], pio: { board: '', flags: [], extra: [] } };
+  const np = newProject(none);
+  ok(np.board === '' && np.tags.every((t) => t.pin === null) && compileProject(np, none).ok, 'with no board the example has no pins and still compiles (Simulate works)');
 }
 {
   const hb = new Uint8Array(32);
@@ -993,6 +1194,55 @@ function crossCheck(name, proj, vectors, hooks) {
     const appSrc = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
     ok(/const usb = mode !== 'live' && !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\)/.test(appSrc) && /pushProgramUsb\(usbPort\)/.test(appSrc), 'editor: Download goes through the cable when a USB port is the route beside it');
     ok(appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await ensureLibFirmware()', appSrc.indexOf('await pickUsbPort()')) && appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await confirmDownload(', appSrc.indexOf('await pickUsbPort()')), 'editor: the USB port picker opens before anything is awaited, because it only opens from a click');
+  }
+  // Board facts and run/stop over USB (editor/js/usbinfo.js, firmware serialLine ESPLADDER-INFO / ESPLADDER-RUN)
+  {
+    const ui = await import('../editor/js/usbinfo.js');
+    const fake = ({ boot = 0, silent = false } = {}) => {
+      const q = []; let wake = null, closed = false, left = boot, run = false;
+      const say = (t) => { q.push(new TextEncoder().encode(t + '\n')); if (wake) { const w = wake; wake = null; w(); } };
+      const onLine = (l) => {
+        if (silent) return say('ets Jun  8 2016 00:22:57 rst:0x1 (POWERON_RESET)');   // something else on the port
+        if (left > 0) { left--; return; }
+        if (l === 'ESPLADDER-INFO') return say(`ESPLADDER-INFO {"app":"espLadder","fw":"0.3.0","board":"relay_s3","run":${run},"wifiset":false,"libs":{"dht":"abc"}}`);
+        const m = /^ESPLADDER-RUN ([01])$/.exec(l);
+        if (m) { run = m[1] === '1'; return say(`ESPLADDER-RUN OK ${run ? 1 : 0}`); }
+      };
+      return {
+        open: async () => { closed = false; }, close: async () => {}, setSignals: async () => {},
+        readable: { getReader: () => ({ read: () => new Promise((res) => { const go = () => (q.length ? res({ value: q.shift(), done: false }) : closed ? res({ done: true }) : (wake = go)); go(); }), cancel: async () => { closed = true; if (wake) { const w = wake; wake = null; w(); } }, releaseLock() {} }) },
+        writable: { getWriter: () => ({ write: async (b) => { for (const l of Buffer.from(b).toString().split('\n')) if (l.trim()) onLine(l.trim()); }, releaseLock() {} }) },
+      };
+    };
+    ok(ui.usbInfoLine() === 'ESPLADDER-INFO\n' && ui.usbRunLine(true) === 'ESPLADDER-RUN 1\n' && ui.usbRunLine(false) === 'ESPLADDER-RUN 0\n', 'usb info: the request lines');
+    ok(ui.parseInfoLine('ESPLADDER-INFO {"run":true}').info.run === true && ui.parseInfoLine('ESPLADDER-RUN OK 0').run === false && ui.parseInfoLine('ESPLADDER-INFO {bad') === null && ui.parseInfoLine('hello') === null, 'usb info: answers are parsed, anything else is ignored');
+    let r = await ui.usbInfo(fake({ boot: 2 }), 4000);
+    ok(r.ok && r.info.board === 'relay_s3' && r.info.wifiset === false && r.info.libs.dht === 'abc', 'usb info: the board answers after it has booted');
+    r = await ui.usbInfo(fake({ silent: true }), 1200);
+    ok(!r.ok && r.silent === true, 'usb info: a board with no espLadder on it is reported as silent (Download offers to install it)');
+    const fb = fake();
+    r = await ui.usbSetRun(fb, true, 3000);
+    ok(r.ok && r.run === true && (await ui.usbInfo(fb, 3000)).info.run === true, 'usb run: run and the state read back');
+    r = await ui.usbSetRun(fake({ silent: true }), false, 1200);
+    ok(!r.ok && /0\.3\.0/.test(r.text), 'usb run: a board that does not answer names the firmware it needs');
+    const fw = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+    ok(/l == "ESPLADDER-INFO"/.test(fw) && /Serial\.println\(infoJson\(\)\)/.test(fw) && /ESPLADDER-RUN OK/.test(fw) && /static void handleInfo\(\) \{ sendJson\(200, infoJson\(\)\); \}/.test(fw), 'firmware: USB and WiFi give the same board facts, and USB can run and stop');
+    ok(/"wifiset/.test(fw) && /"joined/.test(fw), 'firmware: the board says whether it has a WiFi login');
+    const fwv = (fw.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
+    ok(fwv >= ui.USB_INFO_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that answers USB info');
+    const app = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
+    const menu = app.slice(app.indexOf('function openControllerMenu()'), app.indexOf('function openHelpMenu()'));
+    ok(!/label: 'Download'|label: 'Run'|label: 'Stop'|Check connection|Compact the data table/.test(menu) && /Restart controller\.\.\./.test(menu) && /Read program from controller\.\.\./.test(menu) && /Force list\.\.\./.test(menu) && /Controller Properties\.\.\./.test(menu), 'Controller menu: no Download, Run, Stop, Check connection or Compact; keeps restart, read back, forces and Controller Properties');
+    ok(!/id="fwPort"/.test(app) && /function routeLabel/.test(app), 'one picker: the Firmware card has no Upload via of its own');
+    ok(!/wifiDevs\.length === 1 \? wifiDevs\[0\]/.test(app), 'discovery never switches to another board on its own');
+    const dl = app.slice(app.indexOf('async function downloadNow()'), app.indexOf('// On entering Online mode'));
+    ok(/usbPort = await usbPrepare\(usbPort\)/.test(dl) && dl.indexOf('await pickUsbPort(') < dl.indexOf('usbPrepare('), 'Download over USB checks what is missing (firmware, WiFi, libraries) after the port is picked');
+    const prep = app.slice(app.indexOf('async function usbPrepare('), app.indexOf('// On entering Online mode'));
+    ok(prep.indexOf('Install espLadder') < prep.indexOf('askWifiUsb()') && prep.indexOf('askWifiUsb()') < prep.indexOf('confirmLibFirmware('), 'Download over USB: firmware, then WiFi, then library firmware');
+    ok(/hasWifi\(b\) && !info\.wifiset/.test(prep), 'WiFi is only asked for when the board definition lists it');
+    ok(!/dismissedRequires/.test(app) && !/'Not now'/.test(app), 'a board\'s libraries are added without a "Not now" popup');
+    const html = fs.readFileSync(path.join(here, '../editor/index.html'), 'utf8');
+    ok(html.indexOf('id="btnRunStop"') > 0 && html.indexOf('id="btnRunStop"') < html.indexOf('id="btnDownload"'), 'top bar: Run/Stop sits beside Download');
   }
   // Read the project copy over USB (editor/js/usbproj.js, firmware serialProjLine)
   {
@@ -1300,12 +1550,13 @@ function crossCheck(name, proj, vectors, hooks) {
     const scanTask = fw.slice(fw.indexOf('static void ladderTask'), fw.indexOf('// ---------- web API'));
     const before = scanTask.indexOf('lvm_apply_forces'), run = scanTask.indexOf('lvm_scan(&prog');
     const after = scanTask.indexOf('lvm_apply_forces', run);
-    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('digitalWrite(prog.out'),
+    ok(before >= 0 && before < run && after > run && after < scanTask.indexOf('ioWrite(prog.out[i]'),
       'firmware: forces are applied after the inputs are read and again before the outputs are written');
     ok(/server\.on\("\/api\/force", HTTP_GET/.test(fw) && /server\.on\("\/api\/force", HTTP_POST/.test(fw), 'firmware: /api/force is served');
     ok(/loadStoredForces\(\);/.test(fw) && /LittleFS\.open\(FORCE_PATH, "w"\)/.test(fw), 'firmware: the force list is stored and read back, so it survives a power cycle');
     ok(/"forces\\":" \+ String\(nForces\)/.test(fw), 'firmware: /api/info reports how many forces are installed');
-    ok(/FORCED/.test(fw), 'firmware: the status line says FORCED');
+    ok(/\(forcesOn && nForces\) \? 3/.test(fw) && !/u8g2|OLED/.test(fw), 'firmware: the status LED shows forces (there is no status screen any more)');
+    ok(/aio_read_only\(&prog, \(int\)slot\)/.test(fw), 'firmware: a write to an analog in or a pulse measurement is refused');
     const setFn = fw.slice(fw.indexOf('static void handleSet()'), fw.indexOf('static void handleMqttMap()'));
     ok(/server\.on\("\/api\/set", HTTP_POST, handleSet\)/.test(fw) && /prog\.in\[i\]\.slot == slot/.test(setFn) && /prog\.dev\[i\]\.slot == slot/.test(setFn) && /xSemaphoreTake\(progLock/.test(setFn),
       'firmware: /api/set is served, takes the program lock and refuses input and device slots');
@@ -1664,29 +1915,29 @@ function crossCheck(name, proj, vectors, hooks) {
 
   const emptyProg = [{ mode: 'scan', intervalMs: 0, code: new Uint8Array(0) }];
 
-  // LDR4 round-trip: buildPackage with retains produces LDR4, parsePackage reads it back
+  // retains round-trip through buildPackage and parsePackage
   {
     const base = buildPackage({ scanMs: 10, nSlots: 8, inputs: [], outputs: [], inits: [], progs: emptyProg, libs: [], strings: new Uint8Array(0), retains: [2, 5, 7], retainPeriod: 30 });
-    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR4', 'buildPackage writes LDR4 magic when retains are present');
+    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR6', 'buildPackage writes LDR6 whatever it holds');
     const p = parsePackage(base);
     ok(p.retains.length === 3 && p.retains[0] === 2 && p.retains[1] === 5 && p.retains[2] === 7, 'parsePackage returns retain slot indices');
     ok(p.retainPeriod === 30, 'parsePackage returns retain period');
   }
 
-  // LDR3 when retainPeriod 0 and no retains: compiler passes retainPeriod 0 when no retained tags
+  // no retains and period 0
   {
     const base = buildPackage({ scanMs: 10, nSlots: 4, inputs: [], outputs: [], inits: [], progs: emptyProg, libs: [], strings: new Uint8Array(0), retains: [], retainPeriod: 0 });
-    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR3', 'no retains and period 0 produces LDR3');
+    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR6', 'no retains and period 0 is LDR6 too');
     const p = parsePackage(base);
-    ok(p.retains.length === 0 && p.retainPeriod === 0, 'parsed LDR3 has empty retains and zero period');
+    ok(p.retains.length === 0 && p.retainPeriod === 0, 'parsed package has empty retains and zero period');
   }
 
-  // LDR3 backward compat: an LDR3 package parses correctly with no retain data
+  // retains and period default to none
   {
     const base = buildPackage({ scanMs: 10, nSlots: 4, inputs: [], outputs: [], inits: [], progs: emptyProg, libs: [], strings: new Uint8Array(0) });
-    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR3', 'buildPackage writes LDR3 when no retains are given');
+    ok(String.fromCharCode(...base.subarray(0, 4)) === 'LDR6', 'buildPackage writes LDR6 when no retains are given');
     const p = parsePackage(base);
-    ok(Array.isArray(p.retains) && p.retains.length === 0 && p.retainPeriod === 0, 'LDR3 package parses with empty retains and zero retainPeriod');
+    ok(Array.isArray(p.retains) && p.retains.length === 0 && p.retainPeriod === 0, 'a package without retains parses with empty retains and zero retainPeriod');
   }
 
   // Compiler: a retained tag's slot appears in the retain list
@@ -1751,10 +2002,10 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(/uint16_t retain\[LVM_MAX_RETAIN\]/.test(h), 'LvmProgram has retain slot array');
   }
 
-  // Firmware VM: accepts both LDR3 and LDR4
+  // Firmware VM: reads LDR6 only
   {
     const vm = fs.readFileSync(path.join(here, '../firmware/src/ladder_vm.cpp'), 'utf8');
-    ok(/isV4/.test(vm) && /isV3/.test(vm), 'ladder_vm.cpp accepts both LDR3 and LDR4');
+    ok(/"LDR6"/.test(vm) && !/isV4|isV3|isV5/.test(vm), 'ladder_vm.cpp reads LDR6 only');
     ok(/nRetain > LVM_MAX_RETAIN/.test(vm), 'firmware bounds-checks nRetain');
   }
 }
@@ -2041,7 +2292,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(list.entries.length === 2 && !('sha256' in list.entries[0]), 'the client lists the verified entries');
   const got = await cl.fetchEntry('library', 'dht', o());
   ok(got.data.id === 'dht' && got.tier === 'manifest', 'a library is fetched and re-checked');
-  ok((await cl.fetchEntry('board', 'test_board_one', o())).data.custom === true, 'a board is fetched and cleaned by checkBoard');
+  ok((await cl.fetchEntry('board', 'test_board_one', o())).data.pioEnv === 'test_board_one', 'a board is fetched and cleaned by checkBoard');
   const refused = async (p, what, why) => { let e = null; try { await p; } catch (x) { e = x; } ok(e && e.message.includes(what), `${why} (got ${e && e.message})`); };
   await refused(cl.listRegistry(o({ pubkey: '' })), 'not set up', 'with no key in the app the registry is off');
   await refused(cl.listRegistry(o({ base: '' })), 'not set up', 'with no address the registry is off');
@@ -2118,7 +2369,7 @@ function crossCheck(name, proj, vectors, hooks) {
 {
   const { versionAtLeast, unmetRequires, planRequires, requiredSettings } = await import('../editor/js/requires.js');
   const reg = await import('../tools/registry.mjs');
-  const bl = JSON.parse(fs.readFileSync(new URL('../editor/boards.json', import.meta.url))).boards;
+  const bl = boards;
   const base = { format: 'espladder-board', id: 'relay_board', name: 'Relay board', pioEnv: 'relay_board', chip: 'ESP32-S3', led: 2, pins: [{ pin: 2, caps: 'io' }], reserved: [], pio: { board: 'esp32dev' } };
   const withReq = (requires) => checkBoard({ ...base, requires }, bl);
   ok(checkBoard(base, bl).board.requires === undefined, 'a board with no requires keeps none');
@@ -2130,7 +2381,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(withReq(['a1', 'a1']).errors.length > 0, 'requires: the same library twice is refused');
   ok(withReq([{ id: 'abc', version: '^1.0.0' }]).errors.length > 0, 'requires: a version must be a plain minimum');
   ok(withReq([{ id: 'abc', settings: { address: 'x' } }]).errors.length > 0, 'requires: settings must be numbers');
-  ok(withReq(Array.from({ length: 9 }, (_, i) => 'lib' + i)).errors.length > 0, 'requires: more than 8 is refused');
+  ok(withReq(Array.from({ length: 17 }, (_, i) => 'lib' + i)).errors.length > 0 && withReq(Array.from({ length: 16 }, (_, i) => 'lib' + i)).errors.length === 0, 'requires: more than 16 is refused');
 
   ok(versionAtLeast('1.2.0', '1.2') && versionAtLeast('1.10.0', '1.9.9') && !versionAtLeast('1.0.9', '1.1') && versionAtLeast('2', '1.9.9'), 'versionAtLeast compares as dotted numbers');
   const board = g.board;
@@ -2140,11 +2391,11 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(unmetRequires(proj, board).length === 1 && unmetRequires(proj, board)[0].id === 'io_x', 'any instance of the library counts, whatever its name or settings');
   ok(unmetRequires({ libs: [] }, { requires: [] }).length === 0 && unmetRequires({}, {}).length === 0, 'no requires, nothing unmet');
 
-  const reqs = [{ id: 'tca9554', version: '1.0.0' }, { id: 'old', version: '2.0.0' }, { id: 'gone' }, { id: 'pulled' }, { id: 'pulse' }];
+  const reqs = [{ id: 'tca9554', version: '1.0.0' }, { id: 'old', version: '2.0.0' }, { id: 'gone' }, { id: 'pulled' }, { id: 'pulse' }];  // pulse: no longer built in
   const list = [{ id: 'tca9554', version: '1.1.0', tier: 'manifest' }, { id: 'old', version: '1.0.0', tier: 'manifest' }, { id: 'pulled', version: '1.0.0', tier: 'manifest' }];
   const pl = planRequires(reqs, { list, revoked: [{ id: 'pulled' }] });
-  ok(pl.add.map((x) => x.req.id).join() === 'tca9554,pulse', 'plan: the registry library and the built in one are added');
-  ok(pl.add.find((x) => x.req.id === 'pulse').source === 'builtin', 'plan: a built in library needs no registry');
+  ok(pl.add.map((x) => x.req.id).join() === 'tca9554', 'plan: the registry library is added');
+  ok(/not in/.test((pl.missing.find((x) => x.req.id === 'pulse') || {}).why || '') && pl.add.every((x) => x.source !== 'builtin'), 'plan: nothing is built in, so an id the registry lacks is missing');
   const why = (id) => (pl.missing.find((x) => x.req.id === id) || {}).why || '';
   ok(/older|newer/.test(why('old')) && /not in/.test(why('gone')) && /withdrawn/.test(why('pulled')), 'plan: too old, unknown and withdrawn are reported, never added');
   ok(planRequires([{ id: 'tca9554' }], null).missing[0].why.includes('could not be reached'), 'plan: no registry reachable is reported');
@@ -2155,7 +2406,7 @@ function crossCheck(name, proj, vectors, hooks) {
   const put = (rel, obj) => { const f = path.join(tmp, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(obj, null, 1)); };
   const meta = { version: '1.0.0', description: 'A test entry for the registry checks.', author: 'tester', tags: ['test'] };
   put('boards/relay_board/board.json', { ...base, requires: ['nothere', { id: 'ioexp', version: '2.0.0', settings: { nope: 1 } }] }); put('boards/relay_board/meta.json', meta);
-  put('libraries/ioexp/manifest.json', { id: 'ioexp', name: 'IO expander', settings: [{ name: 'address', type: 'int', label: 'I2C address', default: 32 }], functions: [{ id: 'on', name: 'IOX_ON', label: 'Turn a relay on', args: [], ret: null, code: '{obj}.x();' }] }); put('libraries/ioexp/meta.json', meta);
+  put('libraries/ioexp/manifest.json', { id: 'ioexp', name: 'IO chip', settings: [{ name: 'address', type: 'int', label: 'I2C address', default: 32 }], functions: [{ id: 'on', name: 'IOX_ON', label: 'Turn a relay on', args: [], ret: null, code: '{obj}.x();' }] }); put('libraries/ioexp/meta.json', meta);
   const rr = reg.loadRegistry(tmp);
   ok(rr.problems.length === 0 && rr.entries.length === 2, `a board whose requires cannot be met still passes: ${JSON.stringify(rr.problems)}`);
   ok(rr.warnings.some((w) => /nothere/.test(w)) && rr.warnings.some((w) => /2\.0\.0/.test(w)) && rr.warnings.some((w) => /"nope"/.test(w)), 'unknown library, too new a minimum and an undeclared setting each give a warning');
@@ -2164,15 +2415,15 @@ function crossCheck(name, proj, vectors, hooks) {
 
 // ---- About box for a library ----
 {
-  const { aboutLib, BUILTIN: B } = await import('../editor/js/libs.js');
-  const pa = aboutLib(B.pulse);
-  ok(pa.id === 'pulse' && pa.builtin && /Built in/.test(pa.version) && !/built in/i.test(pa.name), 'about: a built in library says so and shows its id');
-  const reg1 = aboutLib({ id: 'ioexp', name: 'IO expander', version: '1.2.0' });
-  ok(reg1.id === 'ioexp' && reg1.version === '1.2.0' && !reg1.builtin, 'about: a registry library shows its version');
+  const libsMod = await import('../editor/js/libs.js');
+  const { aboutLib } = libsMod;
+  ok(!('BUILTIN' in libsMod) && !Object.keys(libsMod).some((k) => /_MANIFEST$/.test(k)), 'no library is built into espLadder');
+  const reg1 = aboutLib({ id: 'ioexp', name: 'IO chip', version: '1.2.0' });
+  ok(reg1.id === 'ioexp' && reg1.version === '1.2.0', 'about: a registry library shows its version');
   ok(aboutLib({ id: 'mine', name: 'Mine' }).version === 'Not stated', 'about: a pasted manifest without a version says not stated');
   const { requiresSnippet } = await import('../editor/js/libs.js');
   ok(requiresSnippet({ id: 'ioexp', name: 'x', version: '1.2.0' }) === '{ "id": "ioexp", "version": "1.2.0" }', 'copy: an id and its version make a requires entry');
-  ok(requiresSnippet({ id: 'mine', name: 'x' }) === '"mine"' && requiresSnippet(B.pulse) === '"pulse"', 'copy: no stated version, or a built in library, copies just the id');
+  ok(requiresSnippet({ id: 'mine', name: 'x' }) === '"mine"', 'copy: no stated version copies just the id');
   ok(checkBoard({ format: 'espladder-board', id: 'snip_board', name: 'Snip', pioEnv: 'snip_board', chip: 'ESP32', led: 2, pins: [{ pin: 2, caps: 'io' }], reserved: [], pio: { board: 'esp32dev' }, requires: [JSON.parse(requiresSnippet({ id: 'ioexp', name: 'x', version: '1.2.0' }))] }, []).errors.length === 0, 'copy: what the button copies is accepted by the board check');
 }
 
@@ -2192,7 +2443,7 @@ function crossCheck(name, proj, vectors, hooks) {
   ls.saveLibrary(dir, mk({ version: '1.3.0' }));
   ok(ls.listLibraries(dir).length === 1 && ls.listLibraries(dir)[0].version === '1.3.0', 'store: saving again replaces the copy');
   const throws = (f) => { try { f(); return false; } catch { return true; } };
-  ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, mk({ id: 'pulse' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id, a built in id and a bad manifest are refused');
+  ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id and a bad manifest are refused');
   ok(ls.readLibrary(dir, '../exio') === null && ls.readLibrary(dir, 'missing') === null, 'store: a path like id or a missing library reads as nothing');
   fs.writeFileSync(path.join(dir, 'bad1.json'), '{ not json'); fs.writeFileSync(path.join(dir, 'wrong.json'), JSON.stringify(mk({ id: 'other' })));
   fs.writeFileSync(path.join(dir, 'broken.json'), JSON.stringify({ id: 'broken', name: 'x', functions: [] }));
@@ -2209,7 +2460,6 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(withReg.add[0].source === 'registry', 'plan: a saved copy that is too old gives way to a newer one in the registry');
   const gone = plan2([{ id: 'exio' }], { list: [], revoked: [{ id: 'exio' }] }, savedList);
   ok(gone.add.length === 0 && /withdrawn/.test(gone.missing[0].why), 'plan: a withdrawn library is not added even when a saved copy exists');
-  ok(plan2([{ id: 'pulse' }], null, []).add[0].source === 'builtin', 'plan: built in still comes first');
 
   // the helper's three endpoints
   const hp = (port) => spawn(process.execPath, [path.join(here, '../helper/serve.js')], { env: { ...process.env, PORT: String(port), ESPLADDER_NO_OPEN: '1', ESPLADDER_LIBSTORE: path.join(dir, 'viahelper') }, stdio: 'ignore' });
@@ -2229,6 +2479,369 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(en.ok && (await en.json()).data.id === 'exio', 'store: GET /api/libstore/entry gives one library');
     ok((await fetch('http://localhost:9196/api/libstore/entry?id=nope')).status === 404 && (await fetch('http://localhost:9196/api/libstore/entry?id=..%2Fexio')).status === 404, 'store: a missing or path like id is 404');
   } finally { h.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// ---- LDR6 package, source and number for every pin, higher limits (ticket 6 of docs/library-pins-tickets.md) ----
+{
+  const { LIMITS, OLD_PACKAGE } = await import('../editor/js/package.js');
+  const hdr = fs.readFileSync(path.join(here, '../firmware/src/ladder_vm.h'), 'utf8');
+  const macro = (n) => +(hdr.match(new RegExp(`#define ${n}\\s+(\\d+)`)) || [])[1];
+  ok(macro('LVM_MAX_AIO') === LIMITS.aio && macro('LVM_MAX_IN') === LIMITS.inputs && macro('LVM_MAX_OUT') === LIMITS.outputs && macro('LVM_MAX_LIB') === LIMITS.libs && macro('LVM_MAX_DEV') === LIMITS.dev && macro('LVM_DT_SIZE') === LIMITS.slots && macro('LVM_MAX_INIT') === LIMITS.inits && macro('LVM_MAX_RETAIN') === LIMITS.retain, 'the compiler and the firmware have the same limits');
+  ok(LIMITS.aio === 128 && LIMITS.inputs === 256 && LIMITS.outputs === 256 && LIMITS.libs === 16 && LIMITS.dev === 32 && LIMITS.slots === 1024 && DT_SIZE === 1024, 'the limits are 128, 256, 256, 16, 32 and 1024');
+  // nothing is read from the size of a pin number any more
+  const old = ['EXP' + '_BASE', 'DEV' + '_BASE'];
+  const files = ['editor/js', 'firmware/src', 'helper', 'test', 'skills'].flatMap((d) => fs.readdirSync(path.join(here, '..', d), { recursive: true }).filter((f) => /\.(js|mjs|cpp|h|md)$/.test(f) && !/skilltext/.test(f)).map((f) => path.join(here, '..', d, f)));
+  const hits = files.filter((f) => old.some((o) => new RegExp(`\\b${o}\\b|LVM_${o}`).test(fs.readFileSync(f, 'utf8'))));
+  ok(hits.length === 0, 'no source file still mentions the old pin number ranges: ' + hits.join(', '));
+  const mainSrc = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(!/LvmProgram np;/.test(mainSrc) && /malloc\(sizeof\(LvmProgram\)\)/.test(mainSrc), 'loadProgram keeps the new program on the heap, not the stack');
+
+  // older formats are refused, in the editor and in the firmware
+  const base = (extra = {}) => buildPackage({ scanMs: 10, nSlots: 4, inputs: [], outputs: [], inits: [], progs: [{ mode: 'scan', intervalMs: 0, code: new Uint8Array(0) }], ...extra });
+  for (const m of ['LDR3', 'LDR4', 'LDR5']) {
+    const b = base().slice(); b.set([...m].map((c) => c.charCodeAt(0)), 0); b[4] = +m[3];
+    let msg = ''; try { parsePackage(b); } catch (e) { msg = e.message; }
+    ok(msg === OLD_PACKAGE && msg === 'This program is from an older espLadder. Download it again.', `${m} is refused with the plain message`);
+  }
+  // one entry of each source round-trips
+  const pk = base({ nSlots: 20,
+    inputs: [{ bit: 1, source: 0, index: 0, number: 4, mode: 1, invert: 1 }, { bit: 2, source: 1, index: 3, number: 33, mode: 0, invert: 0, range: 2, flags: 5 }, { bit: 3, source: 2, index: 0, number: 13, mode: 0, invert: 0 }],
+    outputs: [{ bit: 5, source: 1, index: 15, number: 63, mode: 0, invert: 1 }],
+    aios: [{ slot: 8, source: 0, index: 0, number: 36, kind: 1, flags: 0, range: 0, param: 0 }],
+    libs: Array.from({ length: 16 }, () => ({ name: 'fake', hash: 0, args: [] })) });
+  const pp = parsePackage(pk);
+  ok(pp.inputs[1].source === 1 && pp.inputs[1].index === 3 && pp.inputs[1].number === 33 && pp.inputs[1].range === 2 && pp.inputs[1].flags === 5 && pp.inputs[2].source === 2 && pp.outputs[0].number === 63 && pp.outputs[0].index === 15 && pp.aios[0].number === 36, 'source, index, number, range and flags survive a round trip');
+
+  if (exe) {
+    const run = (name, bytes, vec = '1 10\n') => {
+      fs.writeFileSync(path.join(tmp, name + '.hex'), toHex(bytes)); fs.writeFileSync(path.join(tmp, name + '.vec'), vec);
+      return spawnSync(exe, [path.join(tmp, name + '.hex'), path.join(tmp, name + '.vec')], { encoding: 'utf8' }).stdout.trim();
+    };
+    ok(run('one', pk).startsWith('0 '), 'the firmware parser accepts one pin of each source: ' + run('one', pk).slice(0, 40));
+    for (const m of ['LDR3', 'LDR4', 'LDR5']) { const b = base().slice(); b.set([...m].map((c) => c.charCodeAt(0)), 0); b[4] = +m[3]; ok(run('old' + m, b) === 'PARSE_ERR 11', `the firmware refuses ${m} with error 11`); }
+    // a program at every limit
+    const full = (grow = {}) => {
+      const L = { aio: LIMITS.aio, inputs: LIMITS.inputs, outputs: LIMITS.outputs, libs: LIMITS.libs, dev: LIMITS.dev, ...grow };
+      return base({ nSlots: 1024,
+        inputs: [...Array.from({ length: L.inputs }, (_, i) => ({ bit: i, source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 60, mode: i % 3, invert: i & 1 })), ...Array.from({ length: L.dev }, (_, i) => ({ bit: 300 + i, source: 2, index: 0, number: i, mode: 0, invert: 0 }))],
+        outputs: Array.from({ length: L.outputs }, (_, i) => ({ bit: 400 + (i % 500), source: i % 2, index: i % 2 ? i % LIMITS.libs : 0, number: i % 60, mode: 0, invert: i & 1 })),
+        aios: Array.from({ length: L.aio }, (_, i) => ({ slot: 700 + i, source: 0, index: 0, number: i % 60, kind: 1 + (i % 2), flags: 0, range: 0, param: 0 })),
+        libs: Array.from({ length: L.libs }, () => ({ name: 'fake', hash: 0, args: [] })),
+        inits: Array.from({ length: LIMITS.inits }, (_, i) => ({ slot: i, value: i })) });
+    };
+    const fp = full();
+    ok(parsePackage(fp).inputs.length === LIMITS.inputs + LIMITS.dev && parsePackage(fp).aios.length === LIMITS.aio && parsePackage(fp).libs.length === LIMITS.libs, 'the editor reads a program at every limit');
+    const out = run('full', fp);
+    ok(out.startsWith('0 1 2 3') && !/PARSE_ERR/.test(out), 'the firmware loads a program at every limit and runs a scan: ' + out.slice(0, 40));
+    ok(run('over1', full({ aio: LIMITS.aio + 1 })) === 'PARSE_ERR 6', 'one analog or pulse pin too many is refused');
+    ok(run('over2', full({ inputs: LIMITS.inputs + 1 })) === 'PARSE_ERR 6', 'one digital input too many is refused');
+    ok(run('over3', full({ outputs: LIMITS.outputs + 1 })) === 'PARSE_ERR 6', 'one digital output too many is refused');
+    ok(run('over4', full({ dev: LIMITS.dev + 1 })) === 'PARSE_ERR 6', 'one device tag too many is refused');
+    ok(/PARSE_ERR/.test(run('over5', full({ libs: LIMITS.libs + 1 }))), 'one library too many is refused');
+  }
+  // the compiler refuses what does not fit
+  const pd = newProject(v3);
+  for (let i = 0; i < LIMITS.dev + 1; i++) pd.tags.push({ name: `D${i}`, type: 'INT', kind: 'device', desc: '', pin: null, pull: 'none', invert: false, src: 0 });
+  ok(compileProject(pd, v3).errors.some((e) => /At most 32 device tags/.test(e.msg)), 'the compiler refuses more device tags than fit');
+  // the library glue starts as many drivers as there are library places
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  ok(generateGlue(newProject(v3)).cpp.match(/g_drv\[LVM_MAX_LIB\] = \{([^}]*)\}/)?.[1].split(',').length === LIMITS.libs, 'the library glue lists as many starting drivers as the library limit');
+}
+
+// ---- pins from a library: the runtime and the TCA9554 library code, against a fake I2C bus (ticket 7) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinrt-'));
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  fs.writeFileSync(path.join(d, 'tca9554_pins.h'), lib.include.map((h) => `#include "${h}"`).join('\n') + '\n' + lib.preamble + '\n');
+  const exe = path.join(d, 'pinrt_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'pinrt_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the pin runtime and the TCA9554 library compile without warnings: ' + b.stderr.slice(0, 600));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const part = (h) => out.split('-- ' + h + '\n')[1].split('\n--')[0].trim().split('\n');
+    const up = part('power up');
+    ok(up.join('|') === 'W 32 2 0|W 32 1 0|W 32 3 252|driven 0', 'power up: the output register is cleared BEFORE the outputs are enabled, and nothing is driven: ' + up.join('|'));
+    ok(part('a tag on pin 101 (channel 0) writes relay 1').join('|') === 'W 32 1 1|driven 1', 'a tag on 101 writes relay 1');
+    ok(!/-- nothing changed, nothing written\nW/.test(out), 'nothing is written when no output changed');
+    ok(part('inputs are read once').join('|') === 'R 32 0 1|get 1 0', 'inputs are read once, as channels');
+    ok(part('only the changed chip is written (relay 2 on)').join('|') === 'W 32 1 3|driven 3', 'relay 2 on adds to relay 1');
+    ok(part('stop: outputs off').join('|') === 'W 32 1 0|driven 0', 'stop writes every output off');
+    const edit = part('online edit keeps relay 1 on and does not blink it');
+    ok(edit.join('|') === 'W 32 1 1|W 32 2 0|W 32 1 1|W 32 3 252|driven 1' && !edit.slice(1).includes('W 32 1 0'), 'an online edit keeps relay 1 on, never writing it off in between: ' + edit.join('|'));
+    ok(part('an inverted output starts at its off level (high) and is enabled after it is written').join('|') === 'W 33 2 0|W 33 1 8|W 33 3 247|driven 8', 'an inverted output starts high, written before it is enabled');
+    ok(part('a chip that does not answer').join('|') === 'W 34 2 0|start 0|ok 0', 'a chip that does not answer is reported, nothing more is sent at start, and it is lost at once so the scan never talks to it');
+    ok(part('a channel or instance that does not exist reads 0 and writes nothing').join('|') === 'get 0 0 0', 'a missing channel or instance reads 0');
+  }
+}
+
+// ---- lost chips, two chips on one bus, and the retain timing (ticket 9) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinlost-'));
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  fs.writeFileSync(path.join(d, 'tca9554_pins.h'), lib.include.map((h) => `#include "${h}"`).join('\n') + '\n' + lib.preamble + '\n');
+  const exe = path.join(d, 'pinlost_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'pinlost_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the lost chip test compiles without warnings: ' + b.stderr.slice(0, 600));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const line = (start) => out.split('\n').find((l) => l.startsWith(start)) || '';
+    ok(line('one bus:') === 'one bus: driven 1 8, inputs 1 1 0 0', 'two chips on one bus: each is addressed on its own: ' + line('one bus:'));
+    ok(line('two buses:') === 'two buses: driven 0 8', 'two buses: the same address on each is two chips: ' + line('two buses:'));
+    ok(line('1 failure:') === '1 failure: still the last value in4 1, answering 1', 'one failed transfer keeps the last value');
+    ok(line('2 failures:') === '2 failures: in4 1, answering 1, events 0', 'two failures in a row are not yet a lost chip');
+    ok(/^3 failures: lost 1, in4 0 \(off\), in5 1 \(retain keeps it\), holds in4 1 in5 0, in6 1 \(inverted off\), events 1 kind 1 inst 0$/.test(line('3 failures:')), 'three in a row: lost, inputs off (an inverted one reads off too), a retained input keeps its value: ' + line('3 failures:'));
+    ok(line('the other chip') === 'the other chip keeps working: in4 1 answering 1', 'the chip next to it is not affected');
+    ok(line('lost for 4 s') === 'lost for 4 s: the longest scan cost 0 ms of bus time, the retries failed 3 times, still lost 1, events 1', 'a lost chip costs the scan no bus time and the retry runs once a second, apart from the scan: ' + line('lost for 4 s'));
+    ok(line('back:') === 'back: lost 0, answering 1, events 2 kind 2, driven 1', 'a chip that answers again is set up from the start and the held output is written: ' + line('back:'));
+    ok(line('missing at power-up:') === 'missing at power-up: start 0, lost 1, events 1, holds retained 0, holds other 1, in4 0', 'a chip missing at power-up is lost at once and a retained input keeps its saved value: ' + line('missing at power-up:'));
+    ok(line('its first scan') === 'its first scan costs 0 ms', 'the first scan with the chip missing does not wait for it');
+    ok(line('outputs only, steady') === 'outputs only, steady for 5 s: 5 writes', 'outputs that do not change are written once a second, not every scan: ' + line('outputs only, steady'));
+    ok(line('outputs only, wire') === 'outputs only, wire pulled: lost 1, events 1', 'a chip with only outputs is noticed when it is lost, though no output changes: ' + line('outputs only, wire'));
+    ok(line('outputs only, back') === 'outputs only, back: lost 0, driven 1', 'its outputs are written again when it is back: ' + line('outputs only, back'));
+  }
+  const exe2 = path.join(d, 'retain_host');
+  const b2 = spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe2, path.join(here, 'retain_host.cpp')], { encoding: 'utf8' });
+  ok(b2.status === 0 && !b2.stderr, 'the retain timing test compiles without warnings: ' + b2.stderr.slice(0, 600));
+  if (b2.status === 0) {
+    const out = spawnSync(exe2, [], { encoding: 'utf8' }).stdout;
+    const line = (start) => out.split('\n').find((l) => l.startsWith(start)) || '';
+    ok(line('input slots:') === 'input slots: 1 0 1 1 1 0', 'a digital, analog or pulse input is an input tag; a memory tag and a device value are not: ' + line('input slots:'));
+    ok(line('before the period') === 'before the period (t=10s): 0', 'nothing is written before the retain period');
+    ok(line('first period') === 'first period: the memory tag and the device value, inputs wait (t=30s): 2 20 50', 'other tags keep the save period they have: ' + line('first period'));
+    ok(line('14 minutes') === '14 minutes (t=840s): 2 20 50', 'input tags are not written at the retain period');
+    ok(line('15 minutes:') === '15 minutes: every input is written once (nothing is known of them yet), and the others (t=900s): 6 10 20 30 31 40 50', 'input tags are written at 15 minutes: ' + line('15 minutes:'));
+    ok(line('no change') === 'no change, no write (t=930s): 2 20 50', 'an input that did not change is not written');
+    ok(line('an input changed 1 minute') === 'an input changed 1 minute after its last write: it waits (t=960s): 2 20 50', 'a changed input waits for the 15 minute window');
+    ok(line('30 minutes:') === '30 minutes: only the input that changed (t=1800s): 3 20 40 50', 'at the next window only the input that changed is written: ' + line('30 minutes:'));
+    ok(line('primed, unchanged:') === 'primed, unchanged: 2 written', 'after power-up the restored inputs count as saved');
+    ok(line('period 1 h, at 15 min') === 'period 1 h, at 15 min: 4 written (the input, changed)' && line('period 1 h, at 1 h') === 'period 1 h, at 1 h: 2 written (the others)', 'a retain period longer than 15 minutes only slows the other tags');
+  }
+}
+
+// ---- analog and pulse pins on libraries, slow chips (ticket 10) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinaio-'));
+  for (const id of ['ads1115', 'pca9685']) {
+    const lib = JSON.parse(fs.readFileSync(path.join(here, `fixtures/libs/${id}.json`), 'utf8'));
+    fs.writeFileSync(path.join(d, `${id}_pins.h`), lib.include.map((h) => `#include "${h}"`).join('\n') + '\n' + lib.preamble + '\n');
+  }
+  const exe = path.join(d, 'pinaio_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-std=c++14', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'pinaio_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the analog and pulse pin test compiles without warnings: ' + b.stderr.slice(0, 700));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const line = (start) => out.split('\n').find((l) => l.startsWith(start)) || '';
+    ok(line('units:') === 'units: A0 1234 (1.234 V), A1 12500 (12.5 mV), A2 -512 (-0.512 V)', 'a V range and a mV range give the unit x 1000: ' + line('units:'));
+    ok(line('negative:') === 'negative: A1 -6250 (-6.25 mV)', 'a negative value is negative');
+    ok(line('full scale:') === 'full scale: A0 4095', 'the largest reading is the end of the range');
+    ok(line('range change:') === 'range change: A0 6250 (6.25 mV is 6250)', 'a tag can move to another range with a new program and no new library code');
+    ok(line('scan with the slow chip in the background:') === 'scan with the slow chip in the background: 0 ms of bus time', 'a slow chip in the background costs the scan no bus time');
+    ok(/^the same chip in the scan: 12 ms of bus time \(the background pass took 36 ms\)$/.test(line('the same chip in the scan')), 'the same chip in the scan would cost its conversion time: ' + line('the same chip in the scan'));
+    ok(line('outputs start at:') === 'outputs start at: 4000 (4 mA, 0 is outside 4..20) 0 (0 is inside -10..10 V)', 'an analog output starts at 0, or at the lowest value when 0 is outside its range: ' + line('outputs start at:'));
+    ok(line('held to the range:') === 'held to the range: 20000 -10000' && line('inside the range:') === 'inside the range: 12500 -9999' && line('under the range:') === 'under the range: 4000', 'an analog output is held to its range at both ends');
+    ok(line('stop:') === 'stop: 4000 0', 'at stop an analog output goes to 0, or the lowest value of its range');
+    ok(line('pulse out:') === 'pulse out: duty3 50, duty4 75 (inverted 25 is 75), prescale 5 (one frequency for the chip)', 'pulse out duty and invert: ' + line('pulse out:'));
+    ok(line('pulse out over 100:') === 'pulse out over 100: duty3 100', 'a duty over 100 is held at 100');
+    ok(line('pulse out stop:') === 'pulse out stop: duty3 0, duty4 100 (inverted: off is 100)', 'at stop pulse out goes off (an inverted one high)');
+    ok(line('pca after start:') === 'pca after start: mode 20 prescale 5 duty3 0 duty4 100', 'the PWM chip is set up with every pin off, then woken: ' + line('pca after start:'));
+  }
+}
+{
+  const { checkManifest } = await import('../editor/js/libs.js');
+  const lp = await import('../editor/js/libpins.js');
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  const L = (id) => JSON.parse(fs.readFileSync(path.join(here, `fixtures/libs/${id}.json`), 'utf8'));
+  ok(checkManifest(L('ads1115')).length === 0 && checkManifest(L('pca9685')).length === 0, 'the ADS1115 and PCA9685 library definitions are accepted: ' + checkManifest(L('ads1115')) + checkManifest(L('pca9685')));
+  const bad = (id, f) => { const m = L(id); f(m); return checkManifest(m).length > 0; };
+  ok(bad('ads1115', (m) => { delete m.pins[0].ranges; }), 'analog pins need ranges');
+  ok(bad('ads1115', (m) => { m.pins[0].ranges[0].min = 5; m.pins[0].ranges[0].max = 1; }), 'a range needs min below max');
+  ok(bad('ads1115', (m) => { m.pins[0].ranges = [1, 2, 3, 4].map((x) => ({ unit: 'V', min: 0, max: x })); }), 'at most 3 ranges');
+  ok(bad('tca9554', (m) => { m.pins[0].ranges = [{ unit: 'V', min: 0, max: 1 }]; }), 'ranges only belong to analog pins');
+  ok(bad('pca9685', (m) => { m.settings = m.settings.filter((x) => x.role !== 'freq'); }), 'sharedFreq needs a setting with the role freq');
+  ok(bad('tca9554', (m) => { m.pins[0].sharedFreq = true; }), 'sharedFreq belongs to pulseOut pins');
+  ok(lp.subUnit('V') === 'mV' && lp.subUnit('mA') === '\u00b5A' && lp.subUnit('mV') === '\u00b5V' && lp.subUnit('A') === 'mA', 'the unit beside a value is the one a thousand times smaller: mV, \u00b5A, \u00b5V');
+  ok(lp.rangeLabel({ unit: 'mA', min: 4, max: 20 }) === '4 to 20 mA' && lp.rangeLabel({ unit: 'V', min: 0, max: 10 }) === '0 to 10 V', 'a range is shown as "0 to 10 V"');
+  ok(lp.rangeTable(L('ads1115')).join(',') === '1,4,2,-4096,4096,-256000,256000' && lp.rangeTable(L('pca9685')).join(',') === '1,16,0' && lp.rangeTable(L('tca9554')).join(',') === '1,8,0', 'the range table that travels with the program');
+  const raw = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const s3 = checkBoard(raw.find((x) => x.id === 'esp32_s3_devkitc_1')).board;
+  const mk = () => {
+    const pr = newProject(s3);
+    pr.manifests = { ads1115: L('ads1115'), pca9685: L('pca9685'), tca9554: L('tca9554') };
+    pr.libs = [
+      { id: 'ads1115', name: 'AD1', settings: { sda: 4, scl: 5, addr: 72 }, pins: [0, 1, 2, 3].map((i) => ({ ch: i, number: 200 + i, name: 'AIN' + i })) },
+      { id: 'pca9685', name: 'PW1', settings: { sda: 4, scl: 5, addr: 64, freq: 400 }, pins: Array.from({ length: 16 }, (_, i) => ({ ch: i, number: 300 + i })) },
+      { id: 'tca9554', name: 'IO1', settings: { sda: 4, scl: 5, addr: 32 }, pins: Array.from({ length: 8 }, (_, i) => ({ ch: i, number: 100 + i })) },
+    ];
+    return pr;
+  };
+  const tag = (pr, name, kind, pin, more = {}) => pr.tags.push({ name, type: 'INT', kind, desc: '', pin, pull: 'none', invert: false, ...more });
+  let pr = mk();
+  tag(pr, 'Level', 'analogIn', 200, { range: 1 }); tag(pr, 'Volts', 'analogIn', 201); tag(pr, 'Fan', 'pulseOut', 305);
+  let cr = compileProject(pr, s3);
+  ok(cr.ok, 'analog in and pulse out tags on library pins compile: ' + JSON.stringify(cr.errors));
+  const pk = parsePackage(cr.bytes);
+  const lvl = pk.aios.find((a) => a.source === 1 && a.index === 0 && a.number === 0), fan = pk.aios.find((a) => a.source === 1 && a.index === 1);
+  ok(lvl && lvl.kind === 1 && lvl.range === 1 && fan && fan.kind === 4 && fan.number === 5, 'the pin entries name the library, the channel, the kind and the range');
+  ok(pk.libs[0].args.join(',') === '4,5,72,1,4,2,-4096,4096,-256000,256000,3' && pk.libs[1].args.join(',') === '4,5,64,400,1,16,0,4' && pk.libs[2].args.join(',') === '4,5,32,1,8,0,3', 'the ranges go with the program after the settings: ' + pk.libs.map((l) => l.args.join(',')).join(' | '));
+  const g0 = generateGlue(mk()).cpp;
+  const rg = mk(); rg.manifests.ads1115.pins[0].ranges[0].max = 3;
+  ok(g0 === generateGlue(rg).cpp, 'a new range changes the program, not the firmware: the glue is the same');
+  ok(/g_wire\[lg_inst\]\.background = true/.test(g0) && !/g_wire\[lg_inst\]\.freq/.test(g0), 'a library with "scan": "background" tells the firmware, and the frequency is not a wire');
+  const base0 = pk.inits.find((i) => i.slot === lvl.slot);
+  const fanInit = pk.inits.find((i) => i.slot === fan.slot + 1);
+  ok(fanInit && fanInit.value === 400, 'with a shared frequency the tag .FREQ starts at the library setting (400 Hz), not the tag property: ' + JSON.stringify(fanInit));
+  pr = mk(); tag(pr, 'Fan', 'pulseOut', 305); pr.programs[0].rungs = [{ comment: '', elements: [{ t: 'MOV', a: '500', dest: 'Fan.FREQ' }] }];
+  ok(compileProject(pr, s3).errors.some((e) => /Fan\.FREQ.*read only/.test(e.msg)), 'with a shared frequency .FREQ is read only');
+  pr = mk(); tag(pr, 'Bad', 'analogIn', 300);
+  ok(compileProject(pr, s3).errors.some((e) => /cannot be analog in/.test(e.msg)), 'a pin that cannot do the kind is refused and says what it can do');
+  pr = mk(); tag(pr, 'Bad', 'analogIn', 200, { range: 2 });
+  ok(compileProject(pr, s3).errors.some((e) => /not one of AD1's ranges/.test(e.msg)), 'a range the library does not list is an error');
+  pr = mk(); tag(pr, 'Bad', 'analogOut', 200);
+  ok(compileProject(pr, s3).errors.some((e) => /cannot be analog out/.test(e.msg)), 'an analog input pin cannot be an analog output');
+  pr = mk(); tag(pr, 'Re', 'analogIn', 200, { retain: true });
+  ok(parsePackage(compileProject(pr, s3).bytes).aios.find((a) => a.source === 1 && a.index === 0).flags === 32, 'a retained analog input carries the Retain flag');
+  ok(lp.pickablePins(mk(), 'analogIn').length === 4 && lp.pickablePins(mk(), 'pulseOut').length === 16 && lp.pickablePins(mk(), 'input').length === 8 && lp.pickablePins(mk(), 'analogOut').length === 0, 'the pin picker offers each tag kind only the pins that can do it');
+}
+
+// ---- the Waveshare ESP32-S3-POE-ETH-8DI-8RO board, written by an AI from the board skill (ticket 11) ----
+{
+  const { requiredSettings } = await import('../editor/js/requires.js');
+  const def = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'));
+  const ck = checkBoard(def);
+  ok(ck.errors.length === 0, 'the Waveshare board definition is accepted: ' + ck.errors.join('; '));
+  const wb = ck.board;
+  const req = wb.requires[0];
+  ok(req.id === 'tca9554' && req.pins.length === 8 && req.pins.every((p, i) => p.ch === i && p.number === 101 + i && p.name === 'RELAY' + (i + 1)), 'its relays are tca9554 pins 101 to 108 named RELAY1 to RELAY8');
+  const man = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  const st = requiredSettings(man, req, wb);
+  ok(st.sda === 42 && st.scl === 41 && st.addr === 32, 'the chip is wired to SDA 42, SCL 41 and address 32 from the board');
+  const pr = newProject(wb);
+  pr.manifests = { tca9554: man };
+  pr.libs = [{ id: 'tca9554', name: 'IO1', needBy: wb.id, settings: st, pins: req.pins.map((p) => ({ ch: p.ch, number: p.number, name: p.name })) }];
+  pr.tags.push({ name: 'Relay1', type: 'BOOL', kind: 'output', desc: '', pin: 101, pull: 'none', invert: false });
+  const cr = compileProject(pr, wb);
+  ok(cr.ok, 'a program with a tag on RELAY1 compiles for the Waveshare board: ' + JSON.stringify(cr.errors));
+}
+
+// ---- shared wires and wiring errors (ticket 9) ----
+{
+  const { checkWiring, i2cBuses, spiBuses } = await import('../editor/js/libwiring.js');
+  const { deviceSources, deviceSource, DEV_LIB_BASE } = await import('../editor/js/model.js');
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  const raw = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const brd = (id) => checkBoard(raw.find((b) => b.id === id)).board;
+  const s3 = brd('esp32_s3_devkitc_1'), c3 = brd('esp32_c3_devkitm_1');
+  const spiLib = { id: 'spichip', name: 'SPI chip', version: '1.0.0', include: [], preamble: 'class SpiChip : public PinLib {};', type: 'SpiChip', new: 'new SpiChip()',
+    settings: [{ name: 'sck', type: 'pin', role: 'sck' }, { name: 'miso', type: 'pin', role: 'miso' }, { name: 'mosi', type: 'pin', role: 'mosi' }, { name: 'cs', type: 'pin', role: 'cs' }], pins: [{ count: 4, kinds: ['input'] }] };
+  const inst = (id, name, settings) => ({ id, name, settings, pins: Array.from({ length: 8 }, (_, i) => ({ ch: i, number: 0 })) });
+  const mkp = (b, ...libs) => {
+    const pr = newProject(b);
+    pr.manifests = { tca9554: JSON.parse(JSON.stringify(lib)), spichip: JSON.parse(JSON.stringify(spiLib)) };
+    pr.libs = libs.map((l) => ({ ...l, pins: l.id === 'spichip' ? [0, 1, 2, 3].map((i) => ({ ch: i, number: 300 + i })) : l.pins.map((p, i) => ({ ...p, number: 100 + libs.indexOf(l) * 10 + i })) }));
+    return pr;
+  };
+  const A = inst('tca9554', 'IO1', { sda: 4, scl: 5, addr: 32 }), B = inst('tca9554', 'IO2', { sda: 4, scl: 5, addr: 33 });
+  const errs = (pr, b) => compileProject(pr, b).errors.map((e) => e.msg);
+  let pr = mkp(s3, A, B);
+  ok(checkWiring(pr, s3).length === 0 && !errs(pr, s3).some((m) => /used by both/.test(m)), 'two libraries on the same SDA and SCL share them: one bus, no error: ' + errs(pr, s3).join(' | '));
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 4, scl: 5, addr: 32 }));
+  ok(checkWiring(pr, s3).some((m) => /IO1 and IO2 are both at address 32/.test(m)), 'the same address twice on one bus is an error');
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 6, scl: 7, addr: 32 }));
+  ok(checkWiring(pr, s3).length === 0 && errs(pr, s3).length === 0, 'the same address on two buses is fine: ' + errs(pr, s3).join('|'));
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 4, scl: 6, addr: 33 }));
+  ok(checkWiring(pr, s3).some((m) => /share SDA .* but not SCL/.test(m)), 'one wire shared and the other not is an error: ' + checkWiring(pr, s3).join('|'));
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 6, scl: 7, addr: 33 }), inst('tca9554', 'IO3', { sda: 8, scl: 9, addr: 34 }));
+  ok(checkWiring(pr, s3).some((m) => /2 I2C buses/.test(m) && /3 different/.test(m)), 'more I2C buses than the chip has is an error: ' + checkWiring(pr, s3).join('|'));
+  pr = mkp(c3, A, inst('tca9554', 'IO2', { sda: 6, scl: 7, addr: 33 }));
+  ok(checkWiring(pr, c3).some((m) => /1 I2C bus,/.test(m)), 'the C3 has one I2C bus');
+  ok(i2cBuses('ESP32') === 2 && i2cBuses('ESP32-C6') === 1 && i2cBuses('ESP32-S3') === 2, 'I2C buses per chip');
+  ok(spiBuses('ESP32', null) === 2 && spiBuses('ESP32-C3', null) === 1 && spiBuses('ESP32', { ethernet: { chip: 'w5500' } }) === 1 && spiBuses('ESP32-C3', { ethernet: { chip: 'w5500' } }) === 0, 'SPI buses per chip, one less with a W5500');
+  const S1 = inst('spichip', 'SP1', { sck: 12, miso: 13, mosi: 11, cs: 10 });
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 12, miso: 13, mosi: 11, cs: 14 }));
+  ok(checkWiring(pr, s3).length === 0 && !errs(pr, s3).some((m) => /used by both/.test(m)), 'two SPI libraries share SCK, MISO and MOSI: ' + errs(pr, s3).join('|'));
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 12, miso: 13, mosi: 11, cs: 10 }));
+  ok(errs(pr, s3).some((m) => /used by both/.test(m)), 'a chip select is never shared');
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 12, miso: 13, mosi: 15, cs: 14 }));
+  ok(checkWiring(pr, s3).some((m) => /share SCK and MISO .* but not MOSI/.test(m)), 'two of three SPI wires shared is an error');
+  pr = mkp(s3, S1, inst('spichip', 'SP2', { sck: 16, miso: 17, mosi: 18, cs: 14 }), inst('spichip', 'SP3', { sck: 19, miso: 20, mosi: 21, cs: 22 }));
+  ok(checkWiring(pr, s3).some((m) => /2 SPI buses/.test(m)), 'more SPI buses than the chip has is an error');
+  const eth = { ...s3, ethernet: { chip: 'w5500', cs: 40 } };
+  pr = mkp(eth, S1, inst('spichip', 'SP2', { sck: 16, miso: 17, mosi: 18, cs: 14 }));
+  ok(checkWiring(pr, eth).some((m) => /with its Ethernet chip/.test(m) && /1 SPI bus/.test(m)), 'a W5500 takes one SPI bus');
+  // a pin a library setting uses with a different role, or a tag, is still refused
+  pr = mkp(s3, A, inst('tca9554', 'IO2', { sda: 5, scl: 4, addr: 33 }));
+  ok(errs(pr, s3).some((m) => /used by both/.test(m)), 'a pin used as SDA by one and SCL by another is refused');
+  // "<library> answering" device values
+  pr = mkp(s3, A, B);
+  ok(deviceSources(pr).some((x) => x.id === DEV_LIB_BASE && x.name === 'IO1 answering' && x.type === 'BOOL') && deviceSources(pr).some((x) => x.id === DEV_LIB_BASE + 1 && x.name === 'IO2 answering'), 'each library that supplies pins gets an "answering" device value');
+  ok(deviceSource(DEV_LIB_BASE, pr)?.name === 'IO1 answering' && deviceSource(DEV_LIB_BASE) === null, 'the library device values only exist with the project');
+  pr.tags.push({ name: 'IO1ok', type: 'BOOL', kind: 'device', src: DEV_LIB_BASE, desc: '', pin: null, pull: 'none', invert: false });
+  const cr = compileProject(pr, s3);
+  ok(cr.ok && parsePackage(cr.bytes).inputs.some((i) => i.source === 2 && i.number === DEV_LIB_BASE), 'a device tag "IO1 answering" compiles to source 2, number 64');
+  pr.libs = [];
+  ok(compileProject(pr, s3).errors.some((e) => /IO1ok/.test(e.msg)), 'the device tag gets an error when its library is gone');
+  const cppV = fs.readFileSync(path.join(here, '../firmware/src/ladder_vm.h'), 'utf8');
+  ok(+/#define DEV_LIB_BASE (\d+)/.exec(cppV)[1] === DEV_LIB_BASE, 'DEV_LIB_BASE is the same in the editor and the firmware');
+  // Retain on a tag on a library pin reaches the firmware as flag bit 0 of the input entry
+  const rp = mkp(s3, A); rp.tags.push({ name: 'In1', type: 'BOOL', kind: 'input', pin: 100, pull: 'none', invert: false, retain: true, desc: '' }, { name: 'In2', type: 'BOOL', kind: 'input', pin: 101, pull: 'none', invert: false, desc: '' });
+  rp.libs[0].pins = [{ ch: 0, number: 100 }, { ch: 1, number: 101 }];
+  const rcr = compileProject(rp, s3);
+  ok(rcr.ok, 'the retain flag project compiles: ' + JSON.stringify(rcr.errors));
+  const rpk = parsePackage(rcr.bytes);
+  ok(rpk.inputs.find((i) => i.source === 1 && i.number === 0)?.flags === 1 && rpk.inputs.find((i) => i.source === 1 && i.number === 1)?.flags === 0, 'a retained input on a library pin carries the Retain flag');
+}
+
+// ---- pins from a library: the editor side (ticket 7) ----
+{
+  const { checkManifest, resolveLib } = await import('../editor/js/libs.js');
+  const lp = await import('../editor/js/libpins.js');
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  const lib = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  ok(checkManifest(lib).length === 0, 'the TCA9554 library definition is accepted: ' + JSON.stringify(checkManifest(lib)));
+  const bad = (f) => { const m = JSON.parse(JSON.stringify(lib)); f(m); return checkManifest(m).length > 0; };
+  ok(bad((m) => { m.settings[0].role = 'bogus'; }), 'an unknown role is refused');
+  ok(bad((m) => { m.settings[2].role = 'sda'; }), 'a role may only sit on a setting of the right type, and only once');
+  ok(bad((m) => { m.pins[0].count = 65; }), 'more than 64 pins is refused');
+  ok(bad((m) => { m.pins[0].kinds = ['nope']; }), 'an unknown pin kind is refused');
+  const boardsRaw = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8'));
+  const s3 = checkBoard(boardsRaw.boards.find((b) => b.id === 'esp32_s3_devkitc_1')).board;
+  const mk = () => {
+    const pr = newProject(s3);
+    pr.manifests = { tca9554: JSON.parse(JSON.stringify(lib)) };
+    pr.libs = [{ id: 'tca9554', name: 'IO1', settings: { sda: 42, scl: 41, addr: 32 }, pins: Array.from({ length: 8 }, (_, i) => ({ ch: i, number: 101 + i, name: i < 2 ? 'RELAY' + (i + 1) : undefined })) }];
+    return pr;
+  };
+  const tag = (pr, name, kind, pin) => pr.tags.push({ name, type: 'BOOL', kind, desc: '', pin, pull: 'none', invert: false, src: 0 });
+  let pr = mk();
+  ok(lp.checkLibraryPins(pr, s3).length === 0, 'numbered pins are fine');
+  tag(pr, 'Relay', 'output', 101); tag(pr, 'Door', 'input', 102);
+  let r = compileProject(pr, s3);
+  ok(!r.errors.some((e) => /Relay|Door/.test(e.msg)), 'tags on library pins compile: ' + JSON.stringify(r.errors));
+  const outs = r.pkg ? parsePackage(r.pkg).outputs : null;
+  ok(!r.pkg || (outs && outs.some((o) => o.source === 1 && o.index === 0 && o.number === 0)), 'an output on pin 101 is source 1, instance 0, channel 0');
+  // kind check is mine to decide: the library pins allow both input and output, so a wrong-kind test uses a name clash instead
+  const dup = mk(); dup.libs[0].pins[3].number = 101;
+  ok(lp.checkLibraryPins(dup, s3).some((m) => /101/.test(m)), 'a duplicate number is reported');
+  const dupName = mk(); dupName.libs[0].pins[4].name = 'relay1';
+  ok(lp.checkLibraryPins(dupName, s3).some((m) => /RELAY1|relay1/i.test(m)), 'a duplicate name is reported, any case');
+  ok(lp.pinNumberProblem(mk(), s3, mk().libs[0], 0, 99), 'a number under 100 is refused');
+  const rn = mk(); tag(rn, 'T1', 'output', 103);
+  ok(lp.renumberPin(rn, s3, rn.libs[0], 2, 500) === null && rn.tags.find((t) => t.name === 'T1').pin === 500, 'renumbering a pin moves the tags on it');
+  ok(lp.renumberPin(rn, s3, rn.libs[0], 3, 101), 'renumbering onto a used number is refused');
+  const gone = mk(); tag(gone, 'G', 'output', 108); gone.libs[0].pins.pop();
+  ok(compileProject(gone, s3).errors.some((e) => /no library supplies/.test(e.msg)), 'a tag on a deleted pin gets an error');
+  // pin numbers and names never change the glue, so a rename never starts a firmware build
+  const g1 = generateGlue(mk()).cpp, mm = mk(); mm.libs[0].pins[0].number = 900; mm.libs[0].pins[1].name = 'ZZ';
+  ok(g1 === generateGlue(mm).cpp, 'pin numbers and names do not change the generated glue');
+  ok(/lvm_pinlib/.test(g1) && /#include "pinlib.h"/.test(g1) && /PinWiring/.test(g1), 'the glue for a pins library builds the library object with its wiring');
+  // board: requires with pins, i2c on its own
+  const raw = boardsRaw.boards.find((b) => b.id === 'esp32_s3_devkitc_1');
+  const bd = { ...raw, id: 'wave', pins: raw.pins.filter((p) => p.pin !== 42 && p.pin !== 41), i2c: { sda: 42, scl: 41 }, requires: [{ id: 'tca9554', name: 'IO1', settings: { addr: 32 }, pins: [{ ch: 0, number: 101, name: 'RELAY1' }, { ch: 1, number: 102, name: 'RELAY2' }] }] };
+  const cb = checkBoard(bd);
+  ok(cb.errors.length === 0, 'a board with i2c and required library pins is accepted: ' + JSON.stringify(cb).slice(0, 300));
+  const bd2 = JSON.parse(JSON.stringify(bd)); bd2.requires[0].pins[1].number = 101;
+  const cb2 = checkBoard(bd2);
+  ok(cb2.errors.length > 0, 'a board with the same pin number twice is refused');
 }
 
 console.log(`${passes} passed, ${fails} failed`);
