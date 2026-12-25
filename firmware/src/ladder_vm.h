@@ -14,7 +14,8 @@
 #define LVM_STACK 16
 #define LVM_MAX_CALL 8
 #define LVM_MAX_LIB 16
-#define LVM_LIB_ARGS 8
+#define LVM_LIB_ARGS 8     // arguments of a library function call
+#define LVM_LIB_CFG 32     // numbers a library instance gets with the program: its settings and, for a library with pins, its ranges (pinrt_core.h pinRange)
 #define LVM_MAX_DEV 32
 #define LVM_MAX_GPIO 64  // a source 0 entry names a GPIO below this
 #define LVM_MAX_CH 64    // a source 1 entry names a channel below this (pinlib.h PINLIB_MAX_CH)
@@ -55,6 +56,7 @@ struct LvmForce { uint16_t slot; int32_t value; };
 // range picks one of a library pin's ranges (analog). flags of an input: bit 0 (LVM_IN_RETAIN) the tag has Retain, so a lost library chip
 // leaves it at its last value instead of off.
 #define LVM_IN_RETAIN 1
+#define LVM_AIO_RETAIN 32   // the same for an analog or pulse input entry (flags bit 5)
 // A device value above the fixed ones: DEV_LIB_BASE + library number is "<library> answering" (1 when its chip does, editor/js/model.js).
 #define DEV_LIB_BASE 64
 enum LvmSource : uint8_t { LVM_SRC_BOARD = 0, LVM_SRC_LIB = 1, LVM_SRC_DEV = 2 };
@@ -67,7 +69,7 @@ struct LvmDev { uint16_t slot; uint16_t src; };
 enum LvmAioKind : uint8_t { LVM_AIO_AIN = 1, LVM_AIO_AOUT = 2, LVM_AIO_PIN = 3, LVM_AIO_POUT = 4 };
 struct LvmAio { uint16_t slot; uint8_t source; uint8_t index; uint16_t number; uint8_t kind; uint8_t flags; uint8_t range; uint8_t pad; uint32_t param; };
 struct LvmInit { uint16_t slot; int32_t value; };
-struct LvmLib { char name[24]; uint32_t hash; uint8_t nArgs; int32_t args[LVM_LIB_ARGS]; };
+struct LvmLib { char name[24]; uint32_t hash; uint8_t nArgs; int32_t args[LVM_LIB_CFG]; };
 struct LvmArg { int32_t i; const char* s; };
 struct LvmRoutine { uint8_t mode; uint32_t intervalMs; uint16_t off; uint16_t len; };
 

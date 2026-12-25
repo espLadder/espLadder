@@ -1,0 +1,61 @@
+{
+ "id": "ads1115",
+ "name": "ADS1115 analog inputs",
+ "version": "1.0.0",
+ "description": "4 analog inputs on an I2C chip, 16 bit. Pick 0 to 4.096 V or a +-256 mV range for each tag.",
+ "changes": [
+  {
+   "version": "1.0.0",
+   "notes": "First version."
+  }
+ ],
+ "include": [
+  "pinlib.h"
+ ],
+ "deps": [],
+ "preamble": "// 4 analog inputs on an ADS1115 (16 bit, I2C). Slow: one conversion takes about 8 ms, so the library is read in the background.\n// Ranges (the order is the one in the library definition): 0 = V, the chip's +-4.096 V span; 1 = mV, its +-256 mV span.\n// A value is the unit x 1000: 1.234 V is 1234, 12.5 mV is 12500.\nclass Ads1115Pins : public PinLib {\n public:\n  explicit Ads1115Pins(int addr) : addr_((uint8_t)addr) { n = 4; }\n  bool readInputs(PinBus& bus) override {\n    for (int c = 0; c < 4; c++) {\n      if (kind[c] != PIN_AIN) continue;\n      const uint16_t pga = range[c] == 1 ? 5 : 1;                       // +-0.256 V or +-4.096 V\n      uint16_t cfg = 0x8000 | (uint16_t)((4 + c) << 12) | (uint16_t)(pga << 9) | 0x0100 | 0x0080 | 0x0003;   // start, A<c> to ground, single shot, 128 SPS, comparator off\n      uint8_t w[3] = { 1, (uint8_t)(cfg >> 8), (uint8_t)cfg };\n      if (!bus.write(addr_, w, 3)) return false;\n      uint8_t b[2] = {0, 0};\n      int tries = 0;\n      do { if (!bus.read(addr_, 1, b, 2)) return false; } while (!(b[0] & 0x80) && ++tries < 40);   // the chip sets bit 15 when the conversion is done\n      if (!bus.read(addr_, 0, b, 2)) return false;\n      int32_t raw = (int16_t)((b[0] << 8) | b[1]);\n      val[c] = range[c] == 1 ? raw * 125 / 16 : raw / 8;                // raw x 256000 / 32768, or raw x 4096 / 32768\n    }\n    return true;\n  }\n private:\n  uint8_t addr_;\n};",
+ "type": "Ads1115Pins",
+ "new": "new Ads1115Pins(addr)",
+ "scan": "background",
+ "settings": [
+  {
+   "name": "sda",
+   "type": "pin",
+   "role": "sda",
+   "label": "SDA pin"
+  },
+  {
+   "name": "scl",
+   "type": "pin",
+   "role": "scl",
+   "label": "SCL pin"
+  },
+  {
+   "name": "addr",
+   "type": "int",
+   "role": "address",
+   "label": "Address",
+   "default": 72
+  }
+ ],
+ "pins": [
+  {
+   "count": 4,
+   "kinds": [
+    "analogIn"
+   ],
+   "ranges": [
+    {
+     "unit": "V",
+     "min": -4.096,
+     "max": 4.096
+    },
+    {
+     "unit": "mV",
+     "min": -256,
+     "max": 256
+    }
+   ]
+  }
+ ]
+}

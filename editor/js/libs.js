@@ -48,8 +48,10 @@ export function resolveLib(project, el) {
 }
 
 export const SETTING_TYPES = ['int', 'bool', 'pin'];
-export const PIN_ROLES = ['sda', 'scl', 'address', 'sck', 'miso', 'mosi', 'cs'];
+export const PIN_ROLES = ['sda', 'scl', 'address', 'sck', 'miso', 'mosi', 'cs', 'freq'];   // freq: the one PWM frequency of the library (sharedFreq)
 export const PIN_KINDS_DIGITAL = ['input', 'output'];
+export const PIN_KINDS = ['input', 'output', 'analogIn', 'analogOut', 'pulseIn', 'pulseOut'];   // what a pin group says its pins can do (the tag kinds)
+export const MAX_RANGES = 3, MAX_PIN_GROUPS = 4;   // ranges per group, groups per library (they travel with the program, see compiler.js libCfg)
 export const MAX_CHANNELS = 64;   // firmware/src/pinlib.h PINLIB_MAX_CH
 const VER_RE = /^\d+(\.\d+){0,2}$/;
 // Compares two versions like 1.2.0 (missing parts are 0). A missing or odd version counts as the oldest.
@@ -114,7 +116,7 @@ export function checkManifest(m) {
     if (st.type !== 'pin' && st.default !== undefined && !Number.isFinite(+st.default)) bad.push(`${w}: default must be a number`);
     if (st.role !== undefined) {
       if (!PIN_ROLES.includes(st.role)) bad.push(`${w}: role must be one of ${PIN_ROLES.join(', ')}`);
-      else if (st.role === 'address' ? st.type !== 'int' : st.type !== 'pin') bad.push(`${w}: role ${st.role} needs type ${st.role === 'address' ? 'int' : 'pin'}`);
+      else if ((st.role === 'address' || st.role === 'freq') ? st.type !== 'int' : st.type !== 'pin') bad.push(`${w}: role ${st.role} needs type ${(st.role === 'address' || st.role === 'freq') ? 'int' : 'pin'}`);
       else if ((m.settings || []).some((o) => o !== st && o.role === st.role)) bad.push(`${w}: two settings have the role ${st.role}`);
     }
   }
@@ -127,10 +129,22 @@ export function checkManifest(m) {
         const w = `pins group ${i + 1}`;
         if (!g || !Number.isInteger(g.count) || g.count < 1 || g.count > MAX_CHANNELS) return bad.push(`${w}: count must be a whole number from 1 to ${MAX_CHANNELS}`);
         total += g.count;
-        if (!Array.isArray(g.kinds) || !g.kinds.length || g.kinds.some((k) => !PIN_KINDS_DIGITAL.includes(k))) bad.push(`${w}: kinds must list input and/or output`);
+        if (!Array.isArray(g.kinds) || !g.kinds.length || g.kinds.some((k) => !PIN_KINDS.includes(k))) bad.push(`${w}: kinds must list ${PIN_KINDS.join(', ')}`);
+        const analog = Array.isArray(g.kinds) && g.kinds.some((k) => k === 'analogIn' || k === 'analogOut');
+        if (analog) {
+          if (!Array.isArray(g.ranges) || !g.ranges.length || g.ranges.length > MAX_RANGES) bad.push(`${w}: analog pins need ranges, 1 to ${MAX_RANGES}, like {unit: "V", min: 0, max: 10}`);
+          else g.ranges.forEach((r, k) => {
+            if (!r || typeof r.unit !== 'string' || !/^[A-Za-z%\u00b0\u00b5]{1,4}$/.test(r.unit) || !Number.isFinite(r.min) || !Number.isFinite(r.max) || !(r.min < r.max) || Math.abs(r.min) > 2e6 || Math.abs(r.max) > 2e6) bad.push(`${w}: range ${k + 1} needs a unit (V, mA...) and min below max`);
+          });
+        } else if (g.ranges !== undefined) bad.push(`${w}: ranges only belong to analog pins`);
+        if (g.sharedFreq !== undefined) {
+          if (g.sharedFreq !== true || !Array.isArray(g.kinds) || !g.kinds.includes('pulseOut')) bad.push(`${w}: sharedFreq is true, on pulseOut pins`);
+          else if (!(m.settings || []).some((x) => x.role === 'freq')) bad.push(`${w}: sharedFreq needs a setting with the role freq (the frequency, type int)`);
+        }
         if (g.pull !== undefined && (!Array.isArray(g.pull) || !g.pull.length || g.pull.some((x) => !['up', 'down'].includes(x)))) bad.push(`${w}: pull is left out or lists up and/or down`);
       });
       if (total > MAX_CHANNELS) bad.push(`pins: at most ${MAX_CHANNELS} pins in all (there are ${total})`);
+      if (m.pins.length > MAX_PIN_GROUPS) bad.push(`pins: at most ${MAX_PIN_GROUPS} groups`);
     }
     if (m.scan !== undefined && m.scan !== 'background') bad.push('scan is left out or "background"');
     if (typeof m.new !== 'string' || !m.new.trim()) bad.push('a library with pins needs "new" (a C++ class that extends PinLib)');

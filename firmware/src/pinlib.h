@@ -32,7 +32,7 @@ class PinBus {
 };
 
 // Where a library is wired, from its settings that have a role (sda, scl, address, sck, miso, mosi, cs). -1 = not set.
-struct PinWiring { int sda = -1, scl = -1, sck = -1, miso = -1, mosi = -1, cs = -1, address = -1; };
+struct PinWiring { int sda = -1, scl = -1, sck = -1, miso = -1, mosi = -1, cs = -1, address = -1; bool background = false; };   // background: the library says "scan": "background"
 
 // The instance of a library that supplies pins (null for any other). The generated glue (lib_glue.cpp) defines it.
 class PinLib;
@@ -43,8 +43,12 @@ class PinLib {
   uint8_t n = 0;                          // channels, set by the library
   uint8_t kind[PINLIB_MAX_CH] = {0};      // PinKind each channel is used as (espLadder fills it in)
   uint8_t pull[PINLIB_MAX_CH] = {0};      // inputs: 0 none, 1 up, 2 down
-  uint8_t range[PINLIB_MAX_CH] = {0};     // analog: which of the library's ranges
-  int32_t val[PINLIB_MAX_CH] = {0};       // inputs: what the last read gave. outputs: what to write (digital: 0 or 1, already inverted)
+  uint8_t range[PINLIB_MAX_CH] = {0};     // analog: which of the pin group's ranges the tag picked (the library's own table says what that means)
+  // val[]: inputs: what the last read gave. outputs: what to write, already inverted and held to its range.
+  //   digital 0 or 1; analog the signal's unit x 1000 (12.5 mA is 12500); pulse in the count; pulse out the duty cycle 0 to 100.
+  int32_t val[PINLIB_MAX_CH] = {0};
+  int32_t freq[PINLIB_MAX_CH] = {0};      // pulse out: the frequency the tag asks for, Hz (a library with one frequency for all its pins ignores it). pulse in: the measured frequency, float bits
+  int32_t width[PINLIB_MAX_CH] = {0};     // pulse in: the last pulse in microseconds
 
   // Each returns true when the chip answered. The defaults do nothing, so a chip with only inputs leaves out writeOutputs.
   virtual bool setup(PinBus&) { return true; }          // everything except turning outputs on: polarity, pull-ups, modes

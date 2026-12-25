@@ -16,7 +16,7 @@ import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPort
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { SKILLS } from './skilltext.js';
-import { hasPins, channelCount, libraryPins, pinByNumber, libPinLabel, suggestFirst, fillPins, pickablePins, pinNumberProblem, pinNameProblem, renumberPin } from './libpins.js';
+import { subUnit, rangeLabel, hasPins, channelCount, libraryPins, pinByNumber, libPinLabel, suggestFirst, fillPins, pickablePins, pinNumberProblem, pinNameProblem, renumberPin } from './libpins.js';
 import { getManifest, resolveLib, newLibInstance, newLibElement, manifestHash, manName, checkManifest, aboutLib, requiresSnippet, libPins, cmpVersion, notesSince, manifestDiff } from './libs.js';
 import { generateGlue } from './libgen.js';
 import { libFilesSummary } from './libfiles.js';
@@ -1657,6 +1657,7 @@ function setTagPin(tg, v) {
   if (!p) {
     const lp = tg.pin === null ? null : pinByNumber(project, tg.pin);
     if (lp) {   // a pin a library supplies: its invert and pull come from where the board definition numbered it
+      if (isPinKind(tg.kind)) { if (!(tg.range >= 0 && tg.range < (lp.ranges || []).length)) tg.range = 0; return; }
       tg.invert = lp.invert;
       if (tg.kind === 'input') tg.pull = lp.defPull && lp.pull.includes(lp.defPull) ? lp.defPull : 'none';
     }
@@ -1683,7 +1684,7 @@ function pinOptions(cur, kind, self) {
   const pins = board().pins.filter((p) => (isInKind(kind) ? p.caps !== 'o' : p.caps !== 'i'));
   const users = pinUsers(self);
   // The pins libraries supply come after the board's own: the name, or the number when there is none. Only those that can do this kind.
-  const lib = isPinKind(kind) ? [] : pickablePins(project, kind);
+  const lib = pickablePins(project, kind);
   const has = cur !== null && cur !== '' && cur !== undefined;
   const known = has && (board().pins.some((p) => p.pin === +cur) || libraryPins(project).some((p) => p.number === +cur));
   const libOpts = lib.map((p) => `<option value="${p.number}" ${has && +cur === p.number ? 'selected' : ''}>${esc(libPinLabel(p))}${p.name ? ` (${p.number})` : ''} - ${esc(p.inst.name)}${users.get(p.number) ? ' [used by ' + esc(users.get(p.number)) + ']' : ''}</option>`).join('');
@@ -1881,6 +1882,14 @@ function valueTip(t, ref, f, on, bit) {
   if (!f) return bit ? `Click to force this bit to ${bit === 1 ? 'Off (0)' : 'On (1)'}` : 'Type a value and press Enter to force this tag to it';
   return `Forced to ${forceShown(ref, f)}${on ? '' : ', but forces are switched off so it is not applied'}. ${bit ? 'Click to flip it.' : 'Type a new value to change it, or leave it empty to remove the force.'} The × removes the force.`;
 }
+// What an analog tag counts in: the signal's unit x 1000, so a volt range shows mV. The board's own analog pins show mV.
+function analogUnit(t) {
+  if (t.type !== 'INT' || (t.kind !== 'analogIn' && t.kind !== 'analogOut')) return '';
+  const lp = t.pin === null || t.pin === undefined || t.pin === '' || board().pins.some((p) => p.pin === +t.pin) ? null : pinByNumber(project, +t.pin);
+  if (!lp) return 'mV';
+  const r = lp.ranges[t.range >= 0 && t.range < lp.ranges.length ? t.range : 0];
+  return r ? subUnit(r.unit) : '';
+}
 function valueCell(t, i) {
   if (mode === 'edit') return '';
   const ty = t.type || 'BOOL', base = slotBase(project, i), ref = valRef(t);
@@ -1891,7 +1900,8 @@ function valueCell(t, i) {
   else ctl = `<input class="valnum" data-f="val" data-ti="${i}" value="${esc(tagValueText(t, i))}" ${dev ? 'disabled' : ''} size="9" spellcheck="false">`;
   const fx = dev ? '' : `<button class="fx" data-act="unforce" data-ref="${esc(ref)}" aria-label="Remove the force on ${esc(ref)}">&times;</button>`;
   const tail = struct ? `<span class="valtxt" data-ti="${i}"> / ${dt[base]}${dt[base + 4] ? ' DN' : ''}</span><span class="valnote muted small"></span>` : '';
-  return `<span class="valwrap" data-ref="${esc(ref)}">${ctl}${fx}</span>${tail}`;
+  const un = analogUnit(t);
+  return `<span class="valwrap" data-ref="${esc(ref)}">${ctl}${fx}</span>${un ? `<span class="valunit muted small"> ${esc(un)}</span>` : ''}${tail}`;
 }
 // Outline, tooltip and the note about other forced members, for one row. Called for every row on each refresh.
 function markForce(tr, t, fm, on) {
@@ -2140,7 +2150,8 @@ function onTagsChange(e) {
     else if (t.kind === 'input' && t.pull === 'none' && t.pin === null) t.pull = 'up';
     if (t.kind !== 'pulseIn') { delete t.edge; delete t.filterUs; }
     if (t.kind !== 'pulseOut') delete t.freq;
-  } else if (f === 'pin') t.pin = e.target.value === '' ? null : +e.target.value;
+    if (t.kind !== 'analogIn' && t.kind !== 'analogOut') delete t.range;
+  } else if (f === 'pin') { t.pin = e.target.value === '' ? null : +e.target.value; if (isPinKind(t.kind) && t.pin !== null) setTagPin(t, t.pin); }
   else if (f === 'invert') t.invert = e.target.checked;
   else if (f === 'retain') t.retain = e.target.checked;
   else if (f === 'preset') t.preset = Math.trunc(+e.target.value) || 0;
@@ -2207,17 +2218,21 @@ function onTagsClick(e) {
 // plus its description. Opened from the row's ⋯ menu; the place more tag settings can go later.
 function openTagProps(tg) {
   const m = $('#fwModal'), ty = tg.type || 'BOOL', k = ty === 'INT' && isPinKind(tg.kind) ? tg.kind : '';
+  const lpin = k && tg.pin !== null && tg.pin !== undefined && tg.pin !== '' && !board().pins.some((p) => p.pin === +tg.pin) ? pinByNumber(project, +tg.pin) : null;
+  const shared = k === 'pulseOut' && lpin?.sharedFreq;
   const about = {
-    analogIn: 'Holds the pin\'s voltage in millivolts (0 to about 3300), read every scan. Scale it in the rungs with SCL.',
+    analogIn: lpin ? `Holds the signal as its unit x 1000 (${subUnit(lpin.ranges[tg.range || 0]?.unit || 'V')}), read by ${lpin.inst.name}. Scale it in the rungs with SCL.` : 'Holds the pin\'s voltage in millivolts (0 to about 3300), read every scan. Scale it in the rungs with SCL.',
     analogOut: 'Sets the pin\'s voltage in millivolts (0 to 3300). A pin without a real analog output gets PWM with the same average voltage.',
     pulseIn: `Holds the number of pulses. ${tg.name}.FREQ is the frequency in Hz and ${tg.name}.WIDTH the last pulse in microseconds (both read only). Writing the tag sets the count: MOV 0 resets it.`,
-    pulseOut: `The tag is the duty cycle, 0 to 100 %. ${tg.name}.FREQ is the frequency in Hz; the program can change it while running.`,
+    pulseOut: shared ? `The tag is the duty cycle, 0 to 100 %. ${tg.name}.FREQ shows the frequency of ${lpin.inst.name}, set in its library settings (read only).` : `The tag is the duty cycle, 0 to 100 %. ${tg.name}.FREQ is the frequency in Hz; the program can change it while running.`,
   }[k] || '';
-  const fields = k === 'pulseIn' ? `<label>Count on <select id="tpEdge">${PULSE_EDGES.map((x) => `<option value="${x}" ${(tg.edge || 'rising') === x ? 'selected' : ''}>${x === 'both' ? 'both edges' : x + ' edge'}</option>`).join('')}</select></label>
+  const rangePick = lpin && (k === 'analogIn' || k === 'analogOut') && lpin.ranges.length > 1
+    ? `<label>Range <select id="tpRange">${lpin.ranges.map((r, ri) => `<option value="${ri}" ${(tg.range || 0) === ri ? 'selected' : ''}>${esc(rangeLabel(r))}</option>`).join('')}</select></label>` : '';
+  const fields = rangePick + (k === 'pulseIn' ? `<label>Count on <select id="tpEdge">${PULSE_EDGES.map((x) => `<option value="${x}" ${(tg.edge || 'rising') === x ? 'selected' : ''}>${x === 'both' ? 'both edges' : x + ' edge'}</option>`).join('')}</select></label>
       <label>Noise filter (us) <input id="tpFilter" type="number" min="0" max="1000000" value="${tg.filterUs ?? 0}" title="Edges closer together than this are ignored (contact bounce). 0 = off"></label>`
-    : k === 'pulseOut' ? `<label>Frequency at start (Hz) <input id="tpFreq" type="number" min="1" max="40000000" value="${tg.freq ?? 1000}"></label>` : '';
+    : k === 'pulseOut' && !shared ? `<label>Frequency at start (Hz) <input id="tpFreq" type="number" min="1" max="40000000" value="${tg.freq ?? 1000}"></label>` : '');
   m.innerHTML = `<div class="dlbox" style="max-width:520px"><h3>Tag properties: ${esc(tg.name)}</h3>
-    <p class="muted small">${esc(ty)}${ty === 'BOOL' || k ? ', ' + esc(kindLabel(tg.kind)) : ''}${tg.pin !== null && tg.pin !== undefined && tg.pin !== '' ? ' on ' + esc(pinLabel(board(), +tg.pin)) : ''}</p>
+    <p class="muted small">${esc(ty)}${ty === 'BOOL' || k ? ', ' + esc(kindLabel(tg.kind)) : ''}${tg.pin !== null && tg.pin !== undefined && tg.pin !== '' ? ' on ' + esc(lpin ? libPinLabel(lpin) : pinLabel(board(), +tg.pin)) : ''}</p>
     ${about ? `<p class="small">${esc(about)}</p>` : ''}
     <div class="tpform">${fields}<label>Description <input id="tpDesc" value="${esc(tg.desc || '')}" spellcheck="false"></label></div>
     <div class="row"><button class="primary" id="tpOk" ${ed() ? '' : 'disabled'}>OK</button><button id="tpCancel">Cancel</button></div></div>`;
@@ -2228,7 +2243,8 @@ function openTagProps(tg) {
     snap();
     tg.desc = $('#tpDesc').value;
     if (k === 'pulseIn') { tg.edge = $('#tpEdge').value; tg.filterUs = Math.max(0, Math.trunc(+$('#tpFilter').value) || 0); }
-    if (k === 'pulseOut') tg.freq = Math.max(1, Math.trunc(+$('#tpFreq').value) || 1000);
+    if (rangePick) tg.range = Math.trunc(+$('#tpRange').value) || 0;
+    if (k === 'pulseOut' && !shared) tg.freq = Math.max(1, Math.trunc(+$('#tpFreq').value) || 1000);
     close(); changed();
   };
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } else if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ok(); } };

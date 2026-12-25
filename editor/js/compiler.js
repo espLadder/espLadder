@@ -2,10 +2,10 @@
 // Tags are referenced by name (or Name.MEMBER for timers and counters). Slots are assigned by model.js slotMap.
 import { buildMqttMap } from './mqtt.js';
 import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
-import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV, IN_RETAIN } from './package.js';
+import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV, IN_RETAIN, AIO_RETAIN, LIB_CFG } from './package.js';
 import { pinLabel, boardNetworks } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
-import { libraryPins, checkLibraryPins, PIN_MIN } from './libpins.js';
+import { libraryPins, checkLibraryPins, PIN_MIN, rangeTable, hasPins } from './libpins.js';
 import { checkWiring } from './libwiring.js';
 const MAX_RETAIN = LIMITS.retain;
 
@@ -49,6 +49,10 @@ export function compileProject(project, board) {
   // Pins that libraries supply, by their number. A pin of the board itself wins when a number is in both.
   const libPinMap = new Map(libraryPins(project).map((p) => [p.number, p]));
   const libPinOf = (pin) => (pinInfo(pin) ? null : libPinMap.get(pin) || null);
+  const kindLabelOf = (k) => (k === 'input' || k === 'output' ? k : kindLabel(k));
+  // The frequency of a library that has one for all its pulse out pins (a setting with the role freq), or null.
+  const sharedFreqOf = (lp) => { const st = (lp.man.settings || []).find((x) => x.role === 'freq'); return st ? settingValue(lp.inst, st) : null; };
+  const sharedFreqTag = (t) => t.kind === 'pulseOut' && t.pin !== null && t.pin !== undefined && t.pin !== '' && !!libPinOf(+t.pin)?.sharedFreq;
   for (const m of checkLibraryPins(project, board)) err(m, 'libs');
   project.tags.forEach((t, i) => {
     const slot = sm.baseOfIndex[i];
@@ -117,11 +121,13 @@ export function compileProject(project, board) {
     else outputs.push({ bit: slot, ...place(pin), mode: 0, invert: t.invert ? 1 : 0 });
   });
 
-  // An analog or pulse tag: a GPIO of the board itself, set up by the firmware (package table "aio").
+  // An analog or pulse tag: a GPIO of the board itself, or a pin a library supplies (package table "aio").
   function pinKindTag(t, slot) {
     const k = t.kind, lbl0 = kindLabel(k);
     if (!isInKind(k)) { const v = Math.trunc(+t.init); if (Number.isFinite(v) && v !== 0) inits.push({ slot, value: v }); }
-    const freq = Math.trunc(+(t.freq ?? 1000));
+    const lpin = t.pin !== null && t.pin !== undefined && t.pin !== '' ? libPinOf(+t.pin) : null;
+    const shared = k === 'pulseOut' && lpin && lpin.sharedFreq ? sharedFreqOf(lpin) : null;   // the library's one frequency
+    const freq = shared !== null ? shared : Math.trunc(+(t.freq ?? 1000));
     if (k === 'pulseOut') {
       if (!(freq >= 1 && freq <= 40000000)) err(`Tag "${t.name}" (pulse out): the frequency must be 1 to 40000000 Hz (Tag properties)`, 'tags');
       inits.push({ slot: slot + MEMBERS.PULSEOUT.FREQ, value: freq });
@@ -131,7 +137,21 @@ export function compileProject(project, board) {
     const hasPin = t.pin !== null && t.pin !== undefined && t.pin !== '';
     if (!hasPin) { if (isInKind(k)) warn(`Tag "${t.name}" (${lbl0}) has no pin, it stays 0`, 'tags'); return; }
     const pin = +t.pin, lbl = pinLabel(board, pin);
-    if (libPinOf(pin)) { err(`${libPinOf(pin).name || pin} (${t.name}) is a library pin; ${lbl0} needs a GPIO pin of the board itself`, 'tags'); return; }
+    const lp = libPinOf(pin);
+    if (lp) {   // a pin a library supplies
+      const ll = lp.name || String(lp.number);
+      if (!lp.kinds.includes(k)) { err(`${ll} (${t.name}) cannot be ${lbl0}. ${lp.inst.name} offers it as ${lp.kinds.map(kindLabelOf).join(' or ')}`, 'tags'); return; }
+      const rg = Math.trunc(+(t.range ?? 0));
+      if ((k === 'analogIn' || k === 'analogOut') && !(rg >= 0 && rg < lp.ranges.length)) { err(`${ll} (${t.name}): the range is not one of ${lp.inst.name}'s ranges (Tag properties)`, 'tags'); return; }
+      if (usedPins.has(pin)) { err(`${ll} is used by both "${usedPins.get(pin)}" and "${t.name}"`, 'tags'); return; }
+      usedPins.set(pin, t.name);
+      const pullL = t.pull === 'up' && lp.pull.includes('up') ? 1 : t.pull === 'down' && lp.pull.includes('down') ? 2 : 0;
+      if (k === 'pulseIn' && t.pull && t.pull !== 'none' && !pullL) warn(`${ll} (${t.name}) is on ${lp.inst.name}, which has no internal pull-${t.pull === 'down' ? 'down' : 'up'}: the setting is ignored`, 'tags');
+      const edgeL = Math.max(0, PULSE_EDGES.indexOf(t.edge || 'rising'));
+      const fl = (k === 'pulseIn' ? pullL | (edgeL << 2) | (t.invert ? 16 : 0) : k === 'pulseOut' ? (t.invert ? 16 : 0) : 0) | (isInKind(k) && t.retain ? AIO_RETAIN : 0);
+      aios.push({ slot, source: SRC_LIB, index: lp.instIndex, number: lp.ch, kind: AIO_CODE[k], flags: fl, range: k === 'analogIn' || k === 'analogOut' ? rg : 0, param: k === 'pulseIn' ? filter : k === 'pulseOut' ? freq : 0 });
+      return;
+    }
     if (pin >= PIN_MIN && !pinInfo(pin)) { err(`${t.name} is on pin ${pin}, which no library supplies any more. Pick another pin.`, 'tags'); return; }
     if (board && !board.none) {
       const r = reservedInfo(pin);
@@ -204,7 +224,7 @@ export function compileProject(project, board) {
         if (opts.writable && r.tag?.kind === 'device') { err(`${label}: ${what} writes to device tag ${r.tag.name}, which only the board updates`, loc); return null; }
         if (opts.writable && r.tag?.kind === 'input' && (r.tag.type || 'BOOL') === 'BOOL') { err(`${label}: ${what} writes to input tag ${r.tag.name}`, loc); return null; }
         if (opts.writable && r.tag?.kind === 'analogIn' && (r.tag.type || 'BOOL') === 'INT') { err(`${label}: ${what} writes to ${r.tag.name}, an analog in tag the board reads every scan`, loc); return null; }
-        if (opts.writable && r.member && (READONLY_MEMBERS[tagLayout(r.tag)] || []).includes(r.member)) { err(`${label}: ${what} writes to ${r.tag.name}.${r.member}, which the board measures (read only)`, loc); return null; }
+        if (opts.writable && r.member && (READONLY_MEMBERS[tagLayout(r.tag)] || []).concat(sharedFreqTag(r.tag) ? ['FREQ'] : []).includes(r.member)) { err(`${label}: ${what} writes to ${r.tag.name}.${r.member}, which the board measures (read only)`, loc); return null; }
         if (r.kind === 'slot' && !opts.writable && r.tag) readOnly.add(r.tag.name);
         if (r.kind === 'slot' && opts.writable) written.add(r.tag.name);
         return r;
@@ -365,7 +385,11 @@ export function compileProject(project, board) {
   for (const inst of project.libs || []) {
     const man = getManifest(project, inst.id);
     if (!man) { err(`Library ${inst.name} has no library definition "${inst.id}"`, 'libs'); continue; }
-    libs.push({ name: man.id, hash: manifestHash(man), args: (man.settings || []).map((st) => settingValue(inst, st)) });
+    const settingArgs = (man.settings || []).map((st) => settingValue(inst, st));
+    // A library that supplies pins also sends its ranges: the numbers after the settings, the last one says where they start (pinrt_core.h pinRange)
+    const cfgArgs = hasPins(man) ? [...settingArgs, ...rangeTable(man), settingArgs.length] : settingArgs;
+    if (cfgArgs.length > LIB_CFG) err(`Library ${man.id} has too many settings and ranges (${cfgArgs.length}, at most ${LIB_CFG})`, 'libs');
+    libs.push({ name: man.id, hash: manifestHash(man), args: cfgArgs });
     // Library pins are checked like tag pins. A library the board itself asks for may use pins the board reserves for it.
     const boardLib = !!(board && !board.none && inst.needBy && inst.needBy === board.id);
     for (const { setting, pin } of libPins(inst, man)) {

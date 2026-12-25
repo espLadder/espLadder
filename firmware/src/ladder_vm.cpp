@@ -168,7 +168,7 @@ int lvm_parse(const uint8_t* b, size_t n, LvmProgram* p) {
     memcpy(t->lib[i].name, b + q, nl); t->lib[i].name[nl] = 0; q += nl;
     t->lib[i].hash = rd32(b + q); q += 4;
     size_t na = b[q++];
-    if (na > LVM_LIB_ARGS || q + na * 4 + 4 > n) { free(t); return LVM_E_SIZE; }
+    if (na > LVM_LIB_CFG || q + na * 4 + 4 > n) { free(t); return LVM_E_SIZE; }
     t->lib[i].nArgs = (uint8_t)na;
     for (size_t k = 0; k < na; k++, q += 4) t->lib[i].args[k] = (int32_t)rd32(b + q);
   }

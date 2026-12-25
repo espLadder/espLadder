@@ -60,7 +60,8 @@ export function generateGlue(project) {
     if (m.new) P(`    g_obj[lg_inst] = (void*)(${m.new});`);
     if (m.pins) {
       P(`    g_pin[lg_inst] = static_cast<PinLib*>((${m.type}*)g_obj[lg_inst]);`);
-      for (const st of m.settings || []) if (st.role) P(`    g_wire[lg_inst].${st.role} = ${st.name};`);
+      for (const st of m.settings || []) if (st.role && st.role !== 'freq') P(`    g_wire[lg_inst].${st.role} = ${st.name};`);   // freq is the library's own, not a wire
+      if (m.scan === 'background') P('    g_wire[lg_inst].background = true;');
     }
     if (m.init) P(`    { ${sub(m.init, m, d)} }`);
     P('    return 0;');

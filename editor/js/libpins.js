@@ -10,7 +10,21 @@ export const hasPins = (man) => Array.isArray(man?.pins) && man.pins.length > 0;
 // The channels of a library: [{ ch, kinds, pull }] in order, groups one after the other.
 export function channels(man) {
   const out = [];
-  for (const g of man?.pins || []) for (let i = 0; i < g.count; i++) out.push({ ch: out.length, kinds: g.kinds || [], pull: g.pull || [] });
+  (man?.pins || []).forEach((g, gi) => { for (let i = 0; i < g.count; i++) out.push({ ch: out.length, kinds: g.kinds || [], pull: g.pull || [], ranges: g.ranges || [], sharedFreq: !!g.sharedFreq, group: gi }); });
+  return out;
+}
+// Analog values are the signal's own unit x 1000: 12.5 mA is 12500. The unit shown beside the number is the one a thousand times smaller.
+const SUB_UNIT = { V: 'mV', A: 'mA', mA: '\u00b5A', mV: '\u00b5V', '\u00b5V': 'nV', '\u00b5A': 'nA', uV: 'nV', uA: 'nA' };
+export const subUnit = (u) => SUB_UNIT[u] || `m${u}`;
+export const rangeLabel = (r) => `${r.min} to ${r.max} ${r.unit}`;   // "0 to 10 V", "4 to 20 mA"
+// What a range holds in a tag: [min, max] x 1000 as whole numbers.
+export const rangeLimits = (r) => [Math.round(r.min * 1000), Math.round(r.max * 1000)];
+// The limits a library hands the firmware with the program (the "range" byte of a pin entry picks one of the group's ranges):
+// [number of groups, then for each group: its pin count, its number of ranges, and min and max (x 1000) of each range].
+export function rangeTable(man) {
+  const g = man?.pins || [];
+  const out = [g.length];
+  for (const x of g) { out.push(x.count, (x.ranges || []).length); for (const r of x.ranges || []) out.push(...rangeLimits(r)); }
   return out;
 }
 export const channelCount = (man) => channels(man).length;
@@ -25,7 +39,7 @@ export function libraryPins(project) {
     for (const p of inst.pins || []) {
       const c = chs[p.ch];
       if (!c) continue;
-      out.push({ inst, instIndex, man, ch: p.ch, number: p.number, name: p.name || '', kinds: c.kinds, pull: c.pull, invert: !!p.invert, defPull: p.pull });
+      out.push({ inst, instIndex, man, ch: p.ch, number: p.number, name: p.name || '', kinds: c.kinds, pull: c.pull, ranges: c.ranges, sharedFreq: c.sharedFreq, invert: !!p.invert, defPull: p.pull });
     }
   });
   return out;

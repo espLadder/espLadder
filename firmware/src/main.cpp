@@ -186,7 +186,7 @@ static void pinsBind() {  // after the libraries of the program are attached
   for (int i = 0; i < prog.nLib; i++) {
     PinWiring w;
     PinLib* pl = lvm_pinlib(i, &w);
-    pinrt.bind(i, pl, pl ? busFor(w) : nullptr);
+    pinrt.bind(i, pl, pl ? busFor(w) : nullptr, w.background);
   }
   for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used && wireBus[i].sda >= 0) { wireBus[i].w->end(); wireBus[i].sda = wireBus[i].scl = -1; }  // no library uses it any more
 }
@@ -206,7 +206,9 @@ static void ioModes(bool keepOutputs) {  // the program's pins: GPIO modes now, 
 }
 static void outputsOff() {
   for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD) ioWrite(prog.out[i], prog.out[i].invert ? 1 : 0);
+  xSemaphoreTakeRecursive(pinLock, portMAX_DELAY);   // a background chip is written by its own task: not at the same time
   pinrt.outputsOff(&prog);
+  xSemaphoreGiveRecursive(pinLock);
   aio_off(&prog);
 }
 static void applyIo() {
@@ -226,7 +228,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   if (e) { free(npp); return e; }
   LvmProgram& np = *npp;
   xSemaphoreTake(progLock, portMAX_DELAY);
-  xSemaphoreTake(pinLock, portMAX_DELAY);
+  xSemaphoreTakeRecursive(pinLock, portMAX_DELAY);
   int oldSlots = progValid ? prog.nSlots : 0;
   bool bumpless = keep && progValid;
   if (progValid) {
@@ -243,7 +245,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   }
   pinrt.unbindAll();  // the library objects are made again below
   int le = lvm_libs_attach(&np);  // creates the library objects, refuses a library this firmware lacks or that differs
-  if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGive(pinLock); xSemaphoreGive(progLock); return le; }
+  if (le) { lvm_free(&np); free(npp); running = false; xSemaphoreGiveRecursive(pinLock); xSemaphoreGive(progLock); return le; }
   prog = np;
   free(npp);  // the code buffer now belongs to `prog`
   retainGate.forget();
@@ -262,7 +264,7 @@ static int loadProgram(const uint8_t* buf, size_t len, bool persist, bool keep =
   aio_begin(&prog, dt);  // after the data table is set: a kept pulse count carries on
   progCrc = lvm_crc32(buf, len - 4);
   applyForcesNow();  // a download must not leave a forced slot showing the program's value
-  xSemaphoreGive(pinLock);
+  xSemaphoreGiveRecursive(pinLock);
   xSemaphoreGive(progLock);
   if (persist) {
     if (!bumpless) clearRetain();  // new slot layout: wipe stale NVS data
@@ -411,10 +413,10 @@ static void loadStoredForces() {
 static void pinTask(void*) {
   uint16_t shown = 0;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(250));
-    xSemaphoreTake(pinLock, portMAX_DELAY);
+    xSemaphoreTakeRecursive(pinLock, portMAX_DELAY);
+    bool did = pinrt.bgStep(millis());   // chips that are read and written here, not in the scan ("scan": "background")
     pinrt.retry(millis());
-    xSemaphoreGive(pinLock);
+    xSemaphoreGiveRecursive(pinLock);
     while (shown != pinrt.evSeq) {
       uint16_t behind = (uint16_t)(pinrt.evSeq - shown);
       if (behind > PIN_EVENTS) shown = (uint16_t)(pinrt.evSeq - PIN_EVENTS);
@@ -422,6 +424,7 @@ static void pinTask(void*) {
       Serial.printf("ESPLADDER-IO %s %d\n", e.kind == PEV_LOST ? "LOST" : "BACK", (int)e.inst);
       shown++;
     }
+    vTaskDelay(pdMS_TO_TICKS(did ? 2 : 100));
   }
 }
 static void ladderTask(void*) {
@@ -443,6 +446,7 @@ static void ladderTask(void*) {
         dt[prog.in[i].slot] = (prog.in[i].invert ? !v : v) ? 1 : 0;
       }
       aio_read(&prog, dt);
+      pinrt.readAio(&prog, dt);
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced inputs reach the program
       lvm_scan(&prog, dt, &rt, elapsed);
       if (forcesOn && nForces) lvm_apply_forces(dt, forces, nForces, prog.nSlots);  // forced outputs reach the pins
@@ -450,6 +454,7 @@ static void ladderTask(void*) {
         int v = dt[prog.out[i].slot] ? 1 : 0;
         ioWrite(prog.out[i], (prog.out[i].invert ? !v : v) ? 1 : 0);
       }
+      pinrt.writeAio(&prog, dt);
       pinrt.flush();
       aio_write(&prog, dt);
       trend.sample(dt, micros());
@@ -1474,7 +1479,7 @@ static void statusLed() {}
 void setup() {
   Serial.begin(115200);
   progLock = xSemaphoreCreateMutex();
-  pinLock = xSemaphoreCreateMutex();
+  pinLock = xSemaphoreCreateRecursiveMutex();
   memset(&prog, 0, sizeof(prog));
   LittleFS.begin(true);
   loadStoredForces();  // forces survive a power cycle, so they are in place before the first scan

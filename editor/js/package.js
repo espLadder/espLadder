@@ -40,6 +40,8 @@ export const MODE_CODE = { scan: 0, timer: 1, start: 2, call: 3, off: 4 };
 export const SRC_BOARD = 0, SRC_LIB = 1, SRC_DEV = 2;
 // What one program can hold. firmware/src/ladder_vm.h has the same numbers (test/run.js checks they agree).
 // Every count in the package is a u16, so raising one of these needs no new package format.
+export const LIB_CFG = 32;   // numbers one library instance can carry: settings and ranges (LVM_LIB_CFG)
+export const AIO_RETAIN = 32;   // flags bit 5 of an analog or pulse input entry on a library pin: the tag has Retain (LVM_AIO_RETAIN)
 export const IN_RETAIN = 1;   // flags bit 0 of an input entry: the tag has Retain (LVM_IN_RETAIN in ladder_vm.h)
 export const LIMITS = { aio: 128, inputs: 256, outputs: 256, libs: 16, dev: 32, slots: 1024, inits: 512, retain: 256 };
 const HDR = 30;

@@ -92,6 +92,7 @@ void aio_begin(const LvmProgram* p, int32_t* dt) {
     const LvmAio& a = p->aio[i];
     AioState& s = st[i];
     memset((void*)&s, 0, sizeof s);
+    if (a.source != LVM_SRC_BOARD) continue;   // a pin a library supplies is the library's (pinrt_core.h)
     s.pin = (uint8_t)a.number; s.kind = a.kind; s.invert = (a.flags >> 4) & 1;
     switch (a.kind) {
       case LVM_AIO_AIN:
@@ -137,6 +138,7 @@ void aio_read(const LvmProgram* p, int32_t* dt) {
   for (int i = 0; i < nSt && i < p->nAio; i++) {
     const LvmAio& a = p->aio[i];
     AioState& s = st[i];
+    if (a.source != LVM_SRC_BOARD) continue;
     if (a.kind == LVM_AIO_AIN) {
       uint32_t sum = 0;
       for (int k = 0; k < 4; k++) sum += analogReadMilliVolts(a.number);
@@ -154,6 +156,7 @@ void aio_write(const LvmProgram* p, int32_t* dt) {
   for (int i = 0; i < nSt && i < p->nAio; i++) {
     const LvmAio& a = p->aio[i];
     AioState& s = st[i];
+    if (a.source != LVM_SRC_BOARD) continue;
     if (a.kind == LVM_AIO_PIN) {
       if (dt[a.slot] != s.put) s.offset = (int32_t)(s.put + s.offset) - dt[a.slot];  // the program wrote a new count
     } else if (a.kind == LVM_AIO_AOUT) {
@@ -172,6 +175,7 @@ void aio_off(const LvmProgram* p) {
   for (int i = 0; i < nSt && i < p->nAio; i++) {
     const LvmAio& a = p->aio[i];
     AioState& s = st[i];
+    if (a.source != LVM_SRC_BOARD) continue;
     if (a.kind == LVM_AIO_AOUT) { if (isDac(a.number)) dacOut(a.number, 0); else pwmDuty(s, 0); }
     else if (a.kind == LVM_AIO_POUT) { s.put = -1; pwmDuty(s, s.invert ? iox_pct_duty(100, s.bits) : 0); }
   }

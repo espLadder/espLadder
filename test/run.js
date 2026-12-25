@@ -2615,6 +2615,91 @@ if (gpp.status === 0) {
   }
 }
 
+// ---- analog and pulse pins on libraries, slow chips (ticket 10) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinaio-'));
+  for (const id of ['ads1115', 'pca9685']) {
+    const lib = JSON.parse(fs.readFileSync(path.join(here, `fixtures/libs/${id}.json`), 'utf8'));
+    fs.writeFileSync(path.join(d, `${id}_pins.h`), lib.include.map((h) => `#include "${h}"`).join('\n') + '\n' + lib.preamble + '\n');
+  }
+  const exe = path.join(d, 'pinaio_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-std=c++14', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'pinaio_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the analog and pulse pin test compiles without warnings: ' + b.stderr.slice(0, 700));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+    const line = (start) => out.split('\n').find((l) => l.startsWith(start)) || '';
+    ok(line('units:') === 'units: A0 1234 (1.234 V), A1 12500 (12.5 mV), A2 -512 (-0.512 V)', 'a V range and a mV range give the unit x 1000: ' + line('units:'));
+    ok(line('negative:') === 'negative: A1 -6250 (-6.25 mV)', 'a negative value is negative');
+    ok(line('full scale:') === 'full scale: A0 4095', 'the largest reading is the end of the range');
+    ok(line('range change:') === 'range change: A0 6250 (6.25 mV is 6250)', 'a tag can move to another range with a new program and no new library code');
+    ok(line('scan with the slow chip in the background:') === 'scan with the slow chip in the background: 0 ms of bus time', 'a slow chip in the background costs the scan no bus time');
+    ok(/^the same chip in the scan: 12 ms of bus time \(the background pass took 36 ms\)$/.test(line('the same chip in the scan')), 'the same chip in the scan would cost its conversion time: ' + line('the same chip in the scan'));
+    ok(line('outputs start at:') === 'outputs start at: 4000 (4 mA, 0 is outside 4..20) 0 (0 is inside -10..10 V)', 'an analog output starts at 0, or at the lowest value when 0 is outside its range: ' + line('outputs start at:'));
+    ok(line('held to the range:') === 'held to the range: 20000 -10000' && line('inside the range:') === 'inside the range: 12500 -9999' && line('under the range:') === 'under the range: 4000', 'an analog output is held to its range at both ends');
+    ok(line('stop:') === 'stop: 4000 0', 'at stop an analog output goes to 0, or the lowest value of its range');
+    ok(line('pulse out:') === 'pulse out: duty3 50, duty4 75 (inverted 25 is 75), prescale 5 (one frequency for the chip)', 'pulse out duty and invert: ' + line('pulse out:'));
+    ok(line('pulse out over 100:') === 'pulse out over 100: duty3 100', 'a duty over 100 is held at 100');
+    ok(line('pulse out stop:') === 'pulse out stop: duty3 0, duty4 100 (inverted: off is 100)', 'at stop pulse out goes off (an inverted one high)');
+    ok(line('pca after start:') === 'pca after start: mode 20 prescale 5 duty3 0 duty4 100', 'the PWM chip is set up with every pin off, then woken: ' + line('pca after start:'));
+  }
+}
+{
+  const { checkManifest } = await import('../editor/js/libs.js');
+  const lp = await import('../editor/js/libpins.js');
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  const L = (id) => JSON.parse(fs.readFileSync(path.join(here, `fixtures/libs/${id}.json`), 'utf8'));
+  ok(checkManifest(L('ads1115')).length === 0 && checkManifest(L('pca9685')).length === 0, 'the ADS1115 and PCA9685 library definitions are accepted: ' + checkManifest(L('ads1115')) + checkManifest(L('pca9685')));
+  const bad = (id, f) => { const m = L(id); f(m); return checkManifest(m).length > 0; };
+  ok(bad('ads1115', (m) => { delete m.pins[0].ranges; }), 'analog pins need ranges');
+  ok(bad('ads1115', (m) => { m.pins[0].ranges[0].min = 5; m.pins[0].ranges[0].max = 1; }), 'a range needs min below max');
+  ok(bad('ads1115', (m) => { m.pins[0].ranges = [1, 2, 3, 4].map((x) => ({ unit: 'V', min: 0, max: x })); }), 'at most 3 ranges');
+  ok(bad('tca9554', (m) => { m.pins[0].ranges = [{ unit: 'V', min: 0, max: 1 }]; }), 'ranges only belong to analog pins');
+  ok(bad('pca9685', (m) => { m.settings = m.settings.filter((x) => x.role !== 'freq'); }), 'sharedFreq needs a setting with the role freq');
+  ok(bad('tca9554', (m) => { m.pins[0].sharedFreq = true; }), 'sharedFreq belongs to pulseOut pins');
+  ok(lp.subUnit('V') === 'mV' && lp.subUnit('mA') === '\u00b5A' && lp.subUnit('mV') === '\u00b5V' && lp.subUnit('A') === 'mA', 'the unit beside a value is the one a thousand times smaller: mV, \u00b5A, \u00b5V');
+  ok(lp.rangeLabel({ unit: 'mA', min: 4, max: 20 }) === '4 to 20 mA' && lp.rangeLabel({ unit: 'V', min: 0, max: 10 }) === '0 to 10 V', 'a range is shown as "0 to 10 V"');
+  ok(lp.rangeTable(L('ads1115')).join(',') === '1,4,2,-4096,4096,-256000,256000' && lp.rangeTable(L('pca9685')).join(',') === '1,16,0' && lp.rangeTable(L('tca9554')).join(',') === '1,8,0', 'the range table that travels with the program');
+  const raw = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const s3 = checkBoard(raw.find((x) => x.id === 'esp32_s3_devkitc_1')).board;
+  const mk = () => {
+    const pr = newProject(s3);
+    pr.manifests = { ads1115: L('ads1115'), pca9685: L('pca9685'), tca9554: L('tca9554') };
+    pr.libs = [
+      { id: 'ads1115', name: 'AD1', settings: { sda: 4, scl: 5, addr: 72 }, pins: [0, 1, 2, 3].map((i) => ({ ch: i, number: 200 + i, name: 'AIN' + i })) },
+      { id: 'pca9685', name: 'PW1', settings: { sda: 4, scl: 5, addr: 64, freq: 400 }, pins: Array.from({ length: 16 }, (_, i) => ({ ch: i, number: 300 + i })) },
+      { id: 'tca9554', name: 'IO1', settings: { sda: 4, scl: 5, addr: 32 }, pins: Array.from({ length: 8 }, (_, i) => ({ ch: i, number: 100 + i })) },
+    ];
+    return pr;
+  };
+  const tag = (pr, name, kind, pin, more = {}) => pr.tags.push({ name, type: 'INT', kind, desc: '', pin, pull: 'none', invert: false, ...more });
+  let pr = mk();
+  tag(pr, 'Level', 'analogIn', 200, { range: 1 }); tag(pr, 'Volts', 'analogIn', 201); tag(pr, 'Fan', 'pulseOut', 305);
+  let cr = compileProject(pr, s3);
+  ok(cr.ok, 'analog in and pulse out tags on library pins compile: ' + JSON.stringify(cr.errors));
+  const pk = parsePackage(cr.bytes);
+  const lvl = pk.aios.find((a) => a.source === 1 && a.index === 0 && a.number === 0), fan = pk.aios.find((a) => a.source === 1 && a.index === 1);
+  ok(lvl && lvl.kind === 1 && lvl.range === 1 && fan && fan.kind === 4 && fan.number === 5, 'the pin entries name the library, the channel, the kind and the range');
+  ok(pk.libs[0].args.join(',') === '4,5,72,1,4,2,-4096,4096,-256000,256000,3' && pk.libs[1].args.join(',') === '4,5,64,400,1,16,0,4' && pk.libs[2].args.join(',') === '4,5,32,1,8,0,3', 'the ranges go with the program after the settings: ' + pk.libs.map((l) => l.args.join(',')).join(' | '));
+  const g0 = generateGlue(mk()).cpp;
+  const rg = mk(); rg.manifests.ads1115.pins[0].ranges[0].max = 3;
+  ok(g0 === generateGlue(rg).cpp, 'a new range changes the program, not the firmware: the glue is the same');
+  ok(/g_wire\[lg_inst\]\.background = true/.test(g0) && !/g_wire\[lg_inst\]\.freq/.test(g0), 'a library with "scan": "background" tells the firmware, and the frequency is not a wire');
+  const base0 = pk.inits.find((i) => i.slot === lvl.slot);
+  const fanInit = pk.inits.find((i) => i.slot === fan.slot + 1);
+  ok(fanInit && fanInit.value === 400, 'with a shared frequency the tag .FREQ starts at the library setting (400 Hz), not the tag property: ' + JSON.stringify(fanInit));
+  pr = mk(); tag(pr, 'Fan', 'pulseOut', 305); pr.programs[0].rungs = [{ comment: '', elements: [{ t: 'MOV', a: '500', dest: 'Fan.FREQ' }] }];
+  ok(compileProject(pr, s3).errors.some((e) => /Fan\.FREQ.*read only/.test(e.msg)), 'with a shared frequency .FREQ is read only');
+  pr = mk(); tag(pr, 'Bad', 'analogIn', 300);
+  ok(compileProject(pr, s3).errors.some((e) => /cannot be analog in/.test(e.msg)), 'a pin that cannot do the kind is refused and says what it can do');
+  pr = mk(); tag(pr, 'Bad', 'analogIn', 200, { range: 2 });
+  ok(compileProject(pr, s3).errors.some((e) => /not one of AD1's ranges/.test(e.msg)), 'a range the library does not list is an error');
+  pr = mk(); tag(pr, 'Bad', 'analogOut', 200);
+  ok(compileProject(pr, s3).errors.some((e) => /cannot be analog out/.test(e.msg)), 'an analog input pin cannot be an analog output');
+  pr = mk(); tag(pr, 'Re', 'analogIn', 200, { retain: true });
+  ok(parsePackage(compileProject(pr, s3).bytes).aios.find((a) => a.source === 1 && a.index === 0).flags === 32, 'a retained analog input carries the Retain flag');
+  ok(lp.pickablePins(mk(), 'analogIn').length === 4 && lp.pickablePins(mk(), 'pulseOut').length === 16 && lp.pickablePins(mk(), 'input').length === 8 && lp.pickablePins(mk(), 'analogOut').length === 0, 'the pin picker offers each tag kind only the pins that can do it');
+}
+
 // ---- shared wires and wiring errors (ticket 9) ----
 {
   const { checkWiring, i2cBuses, spiBuses } = await import('../editor/js/libwiring.js');
