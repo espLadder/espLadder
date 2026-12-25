@@ -41,14 +41,14 @@ The app already looks like an app (own window, styled dialogs, real menu bar). W
   - friendly names (DI1, RELAY3) that show in the tag picker
   - inverted inputs and outputs (active low)
   - pull-up per pin
-  - I2C expander I/O (PCF8574/8575, TCA9554/9555, MCP23017): its pins become ordinary input and output tags, read and written every scan, no instruction needed
+  - ~~I2C expander I/O~~ replaced: expander chips are libraries that supply pins (docs/library-design.md, Pins from a library)
   - network: WiFi and/or Ethernet (W5500, LAN8720). **None unless listed.** The app never guesses from the chip. If a definition lists no network, the app says so plainly ("This board's definition lists no network").
   - status LED: a plain pin or an RGB LED on one data pin (WS2812)
   - OLED display
   - battery sense: ADC pin, optional enable pin, divider ratio (replaces the Heltec V3 `#ifdef BOARD_HELTEC_V3` code in `firmware/src/main.cpp`)
   - build settings: the `pio` block (PlatformIO board, flags, extra lines). Every board carries its own.
   - required libraries (`requires`), as today, for anything outside this list
-- An expander wired onto an ordinary board is done by making a board definition for that build. There is **no separate "I/O modules" section**; expanders only ever live in a board definition.
+- An expander wired onto an ordinary board is a library the user adds; it needs no board definition of its own (docs/library-design.md, Pins from a library).
 - **Edit board... works on every board.** Saving offers **This project only** (default: a one-off kept inside the project file, the board list on this computer is untouched) or **Save as a new board** (kept on this computer, shows in the board list, can go to the registry later).
 - **No compatibility handling** for board definitions written before these fields existed. One without a network has no network; the owner edits and reprograms.
 - The board definition skill (`skills/espladder-board-definition`, `editor/js/skilltext.js`) always writes `network` and `pio`, and describes every optional feature.
