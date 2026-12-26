@@ -53,7 +53,7 @@ export function createLibView({ $, esc, getProject, getManifest, onSetting, onRe
       const v = inst.settings?.[s.name];
       const id = `lvs_${esc(s.name)}`;
       const ctl = s.type === 'pin' && pinOptions
-        ? `<select id="${id}" data-lvset="${esc(s.name)}" data-lvtype="pin">${pinOptions(v ?? null, `${inst.name}.${s.name}`)}</select>${v === null || v === undefined || v === '' ? ' <span class="small" style="color:var(--bad)">not set: Download stops until it is</span>' : ''}`
+        ? `<select id="${id}" data-lvset="${esc(s.name)}" data-lvtype="pin">${pinOptions(v ?? null, `${inst.name}.${s.name}`, s)}</select>${v === null || v === undefined || v === '' ? ' <span class="small" style="color:var(--bad)">not set: Download stops until it is</span>' : ''}`
         : s.type === 'bool' ? `<input id="${id}" data-lvset="${esc(s.name)}" data-lvtype="bool" type="checkbox" ${+(v ?? s.default ?? 0) ? 'checked' : ''}>`
           : `<input id="${id}" data-lvset="${esc(s.name)}" type="number" value="${esc(v ?? s.default ?? 0)}">`;
       return `<tr><td><label for="${id}">${esc(s.label || s.name)}</label></td><td>${ctl}</td></tr>`;

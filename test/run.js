@@ -2844,5 +2844,57 @@ if (gpp.status === 0) {
   ok(cb2.errors.length > 0, 'a board with the same pin number twice is refused');
 }
 
+// ---- three groups of pins (board pins and light ticket, part 1) ----
+{
+  const { pinBlock } = await import('../editor/js/boardcheck.js');
+  const { requiredSettings } = await import('../editor/js/requires.js');
+  const wdef = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'));
+  const tca = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  const ads = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/ads1115.json'), 'utf8'));
+  const rawBoards = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const sens = { id: 'sens', name: 'Sensor', version: '1.0.0', include: [], preamble: 'struct Sens { Sens(int p) {} };', type: 'Sens', new: 'new Sens(pin)', settings: [{ name: 'pin', type: 'pin', label: 'Data pin' }], functions: [{ id: 'read', name: 'SENS_READ', label: 'Read', args: [], ret: 'int', expr: '0' }] };
+  const mkw = (def, adsSet, tagPin, extraLib) => {
+    const b = checkBoard(def).board;
+    const req = b.requires[0];
+    const pr = newProject(b);
+    pr.manifests = { tca9554: tca, ads1115: ads, sens };
+    pr.libs = [{ id: 'tca9554', name: 'IO1', needBy: b.id, settings: requiredSettings(tca, req, b), pins: req.pins.map((p) => ({ ch: p.ch, number: p.number, name: p.name })) }];
+    if (adsSet) pr.libs.push({ id: 'ads1115', name: 'AI1', settings: adsSet, pins: [0, 1, 2, 3].map((i) => ({ ch: i, number: 200 + i, name: 'AIN' + i })) });
+    if (extraLib) pr.libs.push(extraLib);
+    pr.programs[0].rungs = [];
+    pr.tags = tagPin === null ? [] : [{ name: 'T', type: 'BOOL', kind: 'input', pin: tagPin, pull: 'none', invert: false }];
+    return { b, res: compileProject(pr, b) };
+  };
+  const adsOn = { sda: 42, scl: 41, addr: 72 };
+  const noRes = JSON.parse(JSON.stringify(wdef)); noRes.reserved = noRes.reserved.filter((r) => r.pin !== 41 && r.pin !== 42);
+  const withRes = JSON.parse(JSON.stringify(noRes)); withRes.reserved.push({ pin: 41, why: 'I2C SCL' }, { pin: 42, why: 'I2C SDA' });
+  ok(withRes.reserved.some((r) => r.pin === 42) && !noRes.reserved.some((r) => r.pin === 42), 'the test has a board with and one without 41 and 42 under reserved');
+  for (const [lbl, d] of [['with', withRes], ['without', noRes]]) {
+    const r = mkw(d, adsOn, null).res;
+    ok(r.ok, `a second I2C chip on the board's own wires compiles ${lbl} 41/42 under reserved: ` + JSON.stringify(r.errors));
+  }
+  const sw = mkw(noRes, { sda: 41, scl: 42, addr: 72 }, null).res;
+  ok(!sw.ok && sw.errors.some((e) => /GPIO 41 \(AI1\.sda\) is reserved: I2C SCL/.test(e.msg)), 'SDA on the SCL wire is refused: ' + JSON.stringify(sw.errors));
+  const nr = mkw(noRes, null, null, { id: 'sens', name: 'S1', settings: { pin: 42 }, pins: [] }).res;
+  ok(!nr.ok && nr.errors.some((e) => /GPIO 42 \(S1\.pin\) is reserved: I2C SDA/.test(e.msg)), 'a pin setting with no role on an I2C wire is refused: ' + JSON.stringify(nr.errors));
+  const te = mkw(noRes, null, 16).res;
+  ok(!te.ok && te.errors.some((e) => /GPIO 16 \(T\) is reserved: Ethernet/.test(e.msg)), 'a tag on an Ethernet pin is refused with the reason: ' + JSON.stringify(te.errors));
+  const ti = mkw(noRes, null, 42).res;
+  ok(!ti.ok && ti.errors.some((e) => /GPIO 42 \(T\) is reserved: I2C SDA/.test(e.msg)), 'a tag on an I2C wire is refused with the reason: ' + JSON.stringify(ti.errors));
+  const tr = mkw(noRes, null, 38).res;
+  ok(!tr.ok && tr.errors.some((e) => /GPIO 38 \(T\) is reserved: RGB light.*library/.test(e.msg)), 'a tag on the RGB light pin says it needs a library: ' + JSON.stringify(tr.errors));
+  const lr = mkw(noRes, null, null, { id: 'sens', name: 'S1', settings: { pin: 38 }, pins: [] }).res;
+  ok(lr.ok, 'a library pin setting may use the RGB light pin: ' + JSON.stringify(lr.errors));
+  const bd = checkBoard(noRes).board;
+  ok(pinBlock(bd, 16).why === 'Ethernet' && pinBlock(bd, 42).role === 'sda' && pinBlock(bd, 41).role === 'scl' && pinBlock(bd, 38).rgb === true, 'pinBlock says what blocks a pin, from the features');
+  ok(pinBlock(bd, 19).why === 'USB D-' && pinBlock(bd, 4) === null, 'pinBlock gives the reserved reason, and null for a free pin');
+  const lan = checkBoard({ ...rawBoards.find((b) => b.id === 'esp32_devkit_v1'), network: ['ethernet'], ethernet: { chip: 'lan8720', mdc: 23, mdio: 18, power: 12, clock: 'gpio17_out' }, pins: [{ pin: 4, caps: 'io' }], reserved: [], led: undefined });
+  ok(lan.errors.length === 0 && pinBlock(lan.board, 12).why === 'Ethernet' && pinBlock(lan.board, 23).why === 'Ethernet', 'pinBlock covers the lan8720 pins, power included: ' + lan.errors.join('; '));
+  const batt = checkBoard({ ...rawBoards.find((b) => b.id === 'esp32_s3_devkitc_1'), battery: { pin: 1, ratio: 2, enable: 37, enableLevel: 0 } });
+  ok(batt.errors.length === 0 && pinBlock(batt.board, 37).why === 'Battery' && pinBlock(batt.board, 1) === null, 'pinBlock covers the battery pins, a battery pin listed in pins stays usable: ' + batt.errors.join('; '));
+  const appSrc1 = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8'), viewSrc1 = fs.readFileSync(path.join(here, '..', 'editor/js/libview.js'), 'utf8');
+  ok(/'I2C SDA'/.test(appSrc1) && /label: 'RGB light'/.test(appSrc1) && /libPinOptions\(libPinDefault\(st\), '', st\)/.test(appSrc1) && /pinOptions\(v \?\? null, `\$\{inst\.name\}\.\$\{s\.name\}`, s\)/.test(viewSrc1), 'the add form and the library page offer the I2C wires and the RGB light to the settings that may use them, and the form starts on the I2C wires');
+}
+
 console.log(`${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

@@ -1691,14 +1691,30 @@ function pinOptions(cur, kind, self) {
   const gone = has && !known ? `<option value="${+cur}" selected>${+cur} (no longer available)</option>` : '';
   return `<option value="">no pin (virtual)</option>` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('') + libOpts + gone;
 }
-// The pin picker of a library pin setting: GPIO pins of the board only. A pin the setting holds that is not in the board's list
-// (a board's own library on a reserved pin, or a default from the library) stays listed so the picker shows the truth.
-function libPinOptions(cur, who) {
+// The pin picker of a library pin setting: GPIO pins of the board, and the feature pins this setting may use (the board's I2C wire of
+// its role, the RGB light for a pin with no role). A pin the setting holds that is not in the list (a board's own library on a
+// reserved pin, or a default from the library) stays listed so the picker shows the truth.
+function libFeaturePins(setting) {
+  const b = board(), out = [];
+  if (setting?.role === 'sda' && b.i2c) out.push({ pin: b.i2c.sda, label: 'I2C SDA' });
+  if (setting?.role === 'scl' && b.i2c) out.push({ pin: b.i2c.scl, label: 'I2C SCL' });
+  if (!setting?.role && b.led && typeof b.led === 'object') out.push({ pin: b.led.pin, label: 'RGB light' });
+  return out;
+}
+function libPinOptions(cur, who, setting) {
   const pins = board().pins;
   const users = pinUsers(who);
+  const feat = libFeaturePins(setting).filter((f) => !pins.some((p) => p.pin === f.pin));
   const has = cur !== null && cur !== undefined && cur !== '' && +cur >= 0;
-  const extra = has && !pins.some((p) => p.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
-  return `<option value="" ${has ? '' : 'selected'}>not set</option>${extra}` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
+  const extra = has && !pins.some((p) => p.pin === +cur) && !feat.some((f) => f.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
+  const fopts = feat.map((f) => `<option value="${f.pin}" ${has && +cur === f.pin ? 'selected' : ''}>${f.label} (GPIO ${f.pin})${users.get(f.pin) ? ' [used by ' + esc(users.get(f.pin)) + ']' : ''}</option>`).join('');
+  return `<option value="" ${has ? '' : 'selected'}>not set</option>${extra}${fopts}` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
+}
+// What a new library pin setting starts as: the library's own default, else the board's I2C wire for an sda or scl role.
+function libPinDefault(st) {
+  if (st.default !== undefined && st.default !== null) return st.default;
+  const f = libFeaturePins(st).find((x) => x.label.startsWith('I2C'));
+  return f ? f.pin : null;
 }
 
 // Guess what a brand new tag is from its name and from the instruction it was typed into.
@@ -3775,7 +3791,7 @@ function libAddForm(man, name) {
     const sets = man.settings || [];
     const field = (st, i) => {
       const lab = `<label for="lfS${i}">${esc(st.label || st.name)}</label>`;
-      if (st.type === 'pin') return `${lab}<select id="lfS${i}" data-lf="${esc(st.name)}">${libPinOptions(st.default ?? null, '')}</select>`;
+      if (st.type === 'pin') return `${lab}<select id="lfS${i}" data-lf="${esc(st.name)}">${libPinOptions(libPinDefault(st), '', st)}</select>`;
       if (st.type === 'bool') return `${lab}<div class="inl"><input type="checkbox" id="lfS${i}" data-lf="${esc(st.name)}" ${+st.default ? 'checked' : ''}></div>`;
       return `${lab}<input type="number" id="lfS${i}" data-lf="${esc(st.name)}" value="${esc(st.default ?? 0)}">`;
     };
@@ -5334,7 +5350,7 @@ async function init() {
 
   trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist() });
   trendUI.init();
-  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who) => libPinOptions(cur, who), onPins: (ix, act, a, b) => libPinsAction(ix, act, a, b), suggestFirst: (n, inst) => suggestFirst(project, board(), n, inst) });
+  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who, st) => libPinOptions(cur, who, st), onPins: (ix, act, a, b) => libPinsAction(ix, act, a, b), suggestFirst: (n, inst) => suggestFirst(project, board(), n, inst) });
   $('#propNav').addEventListener('click', (e) => { const b = e.target.closest('button[data-sec]'); if (b) { propSec = b.dataset.sec; propLayout(); } });
   $('#projName').addEventListener('click', renameProject);
   initMenuBar();

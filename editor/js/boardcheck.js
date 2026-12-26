@@ -17,6 +17,8 @@
 //   "requires": [ "some_lib", { "id": "some_lib", "version": "1.0.0", "settings": { "address": 32 },
 //                  "pins": [ { "ch": 0, "number": 101, "name": "RELAY1", "invert": false, "pull": "up" } ] } ] }
 //   "i2c" on its own fills in SDA and SCL of the libraries the board requires; "pins" numbers and names the pins a library supplies (ch counts from 0).
+// Three groups of pins: the pins of a feature (ethernet, i2c, battery, the RGB light) are worked out from the feature and written once;
+// "reserved" holds the pins that would break the board (flash, PSRAM, USB, UART0); every other pin is in "pins".
 // A requires entry is a library id, or { id, version (a minimum like "1.0.0"), settings (default values for the instance) }.
 
 import { LIMITS } from './package.js';
@@ -56,6 +58,22 @@ function cleanPin(p, where, e, { maxPin, pullOk }) {
   if ((p.pull !== undefined) && p.caps === 'o') { e(`${at}: an output only pin has no "pull"`); bad = true; }
   if (bad) return null;
   return { pin: p.pin, caps: p.caps, ...(p.name ? { name: p.name } : {}), ...(p.warn ? { warn: p.warn } : {}), ...(p.invert ? { invert: true } : {}), ...(p.pull && p.pull !== 'none' ? { pull: p.pull } : {}) };
+}
+
+// What blocks a pin for a tag: { why, role?, rgb? }, or null when nothing does. The features come first, then "reserved".
+// role is 'sda' or 'scl' for a wire of the board's I2C bus, rgb is true for the data pin of the RGB light: a library may use those two
+// (an SDA setting on the SDA wire, any pin setting on the RGB pin). A pin that is listed in "pins" stays usable when it is the battery pin.
+export function pinBlock(board, pin) {
+  if (!board || board.none || pin === null || pin === undefined || pin === '') return null;
+  const n = +pin, x = board.ethernet;
+  if (x && (x.chip === 'w5500' ? ['cs', 'sck', 'miso', 'mosi', 'int', 'rst'] : ['mdc', 'mdio', 'power']).some((k) => x[k] === n)) return { why: 'Ethernet' };
+  if (board.i2c && board.i2c.sda === n) return { why: 'I2C SDA', role: 'sda' };
+  if (board.i2c && board.i2c.scl === n) return { why: 'I2C SCL', role: 'scl' };
+  if (board.battery && board.battery.enable === n) return { why: 'Battery' };
+  if (board.led && typeof board.led === 'object' && board.led.pin === n) return { why: 'RGB light, it needs a library', rgb: true };
+  if (board.battery && board.battery.pin === n && !(board.pins || []).some((p) => p.pin === n)) return { why: 'Battery' };
+  const r = (board.reserved || []).find((p) => p.pin === n);
+  return r ? { why: r.why } : null;
 }
 
 // Returns { errors: [text], board } (board is the cleaned definition when there are no errors).

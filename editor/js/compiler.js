@@ -3,7 +3,7 @@
 import { buildMqttMap } from './mqtt.js';
 import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
 import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV, IN_RETAIN, AIO_RETAIN, LIB_CFG } from './package.js';
-import { pinLabel, boardNetworks } from './boardcheck.js';
+import { pinLabel, boardNetworks, pinBlock } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
 import { libraryPins, checkLibraryPins, PIN_MIN, rangeTable, hasPins } from './libpins.js';
 import { checkWiring } from './libwiring.js';
@@ -45,7 +45,7 @@ export function compileProject(project, board) {
   const inputs = [], outputs = [], inits = [], aios = [];
   const usedPins = new Map();
   const pinInfo = (p) => board?.pins.find((x) => x.pin === p);
-  const reservedInfo = (p) => board?.reserved.find((x) => x.pin === p);
+  const reservedInfo = (p) => pinBlock(board, p);   // what blocks a pin: a feature of the board first, then its reserved list (boardcheck.js)
   // Pins that libraries supply, by their number. A pin of the board itself wins when a number is in both.
   const libPinMap = new Map(libraryPins(project).map((p) => [p.number, p]));
   const libPinOf = (pin) => (pinInfo(pin) ? null : libPinMap.get(pin) || null);
@@ -398,8 +398,10 @@ export function compileProject(project, board) {
       const lbl = pinLabel(board, pin);
       if (board && !board.none && !boardLib) {
         const r = reservedInfo(pin);
-        if (r) { err(`${lbl} (${who}) is reserved: ${r.why}`, 'libs'); continue; }
-        if (!pinInfo(pin)) { err(`${lbl} (${who}) is not in the pin list for ${board.name}`, 'libs'); continue; }
+        // a library may use the board's I2C wire of its own role, and the RGB light's pin
+        const mayUse = r && ((r.role && setting.role === r.role) || (r.rgb && !setting.role));
+        if (r && !mayUse) { err(`${lbl} (${who}) is reserved: ${r.why}`, 'libs'); continue; }
+        if (!mayUse && !pinInfo(pin)) { err(`${lbl} (${who}) is not in the pin list for ${board.name}`, 'libs'); continue; }
       }
       // a wire two libraries share (the same role, not cs) is fine: it is one bus
       if (usedPins.has(pin) && !(setting.role && setting.role !== 'cs' && sharedRole.get(pin) === setting.role)) { err(`${lbl} is used by both "${usedPins.get(pin)}" and "${who}"`, 'libs'); continue; }
