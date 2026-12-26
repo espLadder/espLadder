@@ -533,6 +533,7 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .busybar span { display: block; height: 100%; width: 35%; background: #4da3ff; border-radius: 2px; animation: busyslide 1.2s ease-in-out infinite; }
 .busy small { margin-top: 6px; font-size: 11px; opacity: .6; font-family: ui-monospace, monospace; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .busy small:empty { display: none; }
+.busy .busycancel { pointer-events: auto; margin-top: 8px; }
 @keyframes busyspin { to { transform: rotate(360deg); } }
 @keyframes busyslide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
 #dlgsug { z-index: 90; }

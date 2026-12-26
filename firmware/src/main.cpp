@@ -1016,10 +1016,12 @@ static void serialWifiLine(String line) {
   if (ph != "-" && !hexDecode(ph, pass)) { Serial.println("ESPLADDER-WIFI ERR format"); return; }
   if (ssid.length() < 1 || ssid.length() > 32) { Serial.println("ESPLADDER-WIFI ERR ssid"); return; }
   if (pass.length() && (pass.length() < 8 || pass.length() > 63)) { Serial.println("ESPLADDER-WIFI ERR password"); return; }
-  prefs.begin("net", false);
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.end();
+  // Its own Preferences object: the shared `prefs` is also used by the web server's task, and begin() on a handle that
+  // is already open does nothing, so the login would be dropped while the answer still said OK. Read back before OK.
+  Preferences np;
+  bool saved = np.begin("net", false);
+  if (saved) { np.putString("ssid", ssid); np.putString("pass", pass); saved = np.getString("ssid", "") == ssid && np.getString("pass", "") == pass; np.end(); }
+  if (!saved) { Serial.println("ESPLADDER-WIFI ERR store"); return; }
   Serial.println("ESPLADDER-WIFI OK");
   Serial.flush();
   delay(300);

@@ -1118,12 +1118,93 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(r.err === 'unsupported', 'usb wifi: a page with no Web Serial says so');
     const fwUsb = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
     const usbFn = fwUsb.slice(fwUsb.indexOf('static bool hexDecode'), fwUsb.indexOf('static void handleWifi()'));
-    ok(/startsWith\(TAG\)/.test(usbFn) && /ssid\.length\(\) > 32/.test(usbFn) && /pass\.length\(\) < 8 \|\| pass\.length\(\) > 63/.test(usbFn) && /prefs\.begin\("net", false\)/.test(usbFn) && /ESP\.restart\(\)/.test(usbFn) && /ESPLADDER-WIFI OK/.test(usbFn) && /ESPLADDER-WIFI ERR/.test(usbFn),
+    ok(/startsWith\(TAG\)/.test(usbFn) && /ssid\.length\(\) > 32/.test(usbFn) && /pass\.length\(\) < 8 \|\| pass\.length\(\) > 63/.test(usbFn) && /np\.begin\("net", false\)/.test(usbFn) && /ESPLADDER-WIFI ERR store/.test(usbFn) && !/prefs\./.test(usbFn.slice(usbFn.indexOf("static void serialWifiLine"))) && /ESP\.restart\(\)/.test(usbFn) && /ESPLADDER-WIFI OK/.test(usbFn) && /ESPLADDER-WIFI ERR/.test(usbFn),
       'firmware: the USB line is checked with the same limits, saved with the HTTP route\'s store, and answered');
     ok(/mqtt_loop\(\);\s*serialPoll\(\);/.test(fwUsb), 'firmware: the main loop reads the serial port');
     ok(!/Serial\.print[^;]*\bpass\b/.test(usbFn.replace(/"[^"]*"/g, '""')), 'firmware: the password is never printed');
     const fwv = (fwUsb.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv >= uw.WIFI_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that reads the USB line');
+  }
+  // Boards that need BOOT, and the silent board (editor/js/boothelp.js)
+  {
+    const bh = await import('../editor/js/boothelp.js');
+    const mem = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
+    // real esptool wording: 4.8.6 (read from its loader.py) and 5.0.0
+    const tail = '\nFor troubleshooting steps visit: https://docs.espressif.com/projects/esptool/en/latest/troubleshooting.html\n*** [upload] Error 2\n';
+    const yes = [
+      'Connecting......____....._____\nA fatal error occurred: Failed to connect to ESP32: No serial data received.' + tail,
+      'Chip is ESP32-S3\nA fatal error occurred: Failed to connect to ESP32-S3: Wrong boot mode detected (0x8)! The chip needs to be in download mode.' + tail,
+      'A fatal error occurred: Failed to connect to ESP32: Invalid head of packet (0x36): Possible serial noise or corruption.' + tail,
+      'Failed to connect to ESP32-C3: No serial data received.',
+      '\x1b[31mA fatal error occurred: Failed to connect to ESP32: No serial data received.\x1b[0m' + tail,
+      'esptool.py v4.8.6\nSerial port /dev/cu.usbmodem1101\nConnecting....\nTraceback...\nesptool.util.FatalError: Wrong boot mode detected (0x13)! The chip needs to be in download mode.',
+    ];
+    ok(yes.every((t) => bh.needsBoot(t)), 'boot help: esptool failing to connect is read as a board that is not in upload mode');
+    const no = [
+      '',
+      'Writing at 0x00010000... (100 %)\nHash of data verified.\nHard resetting via RTS pin...\n[SUCCESS]',
+      'src/main.cpp:12:5: error: \'foo\' was not declared in this scope\ncompilation terminated.\n*** [.pio/build/x/src/main.cpp.o] Error 1',
+      'A fatal error occurred: Could not open /dev/cu.usbmodem1101, the port is busy or doesn\'t exist.\n(Resource busy)\n*** [upload] Error 2',
+      'Error: Please specify `upload_port` for environment',
+      'serial.serialutil.SerialException: [Errno 2] could not open port /dev/cu.usbmodem9: [Errno 2] No such file or directory: \'/dev/cu.usbmodem9\'',
+      'PermissionError: [Errno 13] Permission denied: \'/dev/ttyUSB0\'',
+      'A fatal error occurred: The chip stopped responding.',
+      'Helper refused: 400 bad port',
+    ];
+    ok(no.every((t) => !bh.needsBoot(t)), 'boot help: a build error, a port in use, a missing port and a good upload are not read as BOOT: ' + no.map((t) => bh.needsBoot(t)).join());
+    ok(bh.needsBoot(undefined) === false && bh.needsBoot(null) === false, 'boot help: no text is not a failure to connect');
+    ok(bh.BOOT_TITLE === 'Hold the BOOT button' && bh.BOOT_STEPS === '1. Hold BOOT.\n2. Tap RESET.\n3. Let go of BOOT.\n4. Press Try again.\n\nNo RESET button? Unplug the board, then hold BOOT while you plug it back in.' && bh.SILENT_TEXT === 'Press RESET on the board, or unplug it and plug it back in.', 'boot help: the words are the decided ones');
+    const L = [{ port: '/dev/cu.A', desc: 'USB JTAG' }, { port: '/dev/cu.Bluetooth', desc: 'n/a' }];
+    ok(bh.portAfterReplug(L, '/dev/cu.A') === '/dev/cu.A' && bh.portAfterReplug(L, '/dev/cu.OLD') === '/dev/cu.A' && bh.portAfterReplug(L, '') === '/dev/cu.A', 'boot help: the port stays, or the only board is used when the name changed');
+    ok(bh.portAfterReplug([...L, { port: '/dev/cu.B', desc: 'CP210x' }], '/dev/cu.OLD') === '' && bh.portAfterReplug([], 'x') === '' && bh.portAfterReplug(null, 'x') === '', 'boot help: with two boards or none there is no guess');
+    // remembered boards
+    const st = mem();
+    ok(!bh.needsBootBoard('b1', st) && (bh.rememberBoot('b1', st), bh.rememberBoot('b1', st), bh.rememberBoot('b2', st), bh.bootBoards(st).join() === 'b1,b2'), 'boot help: a board is remembered once');
+    bh.forgetBoot('b1', st); bh.forgetBoot('zz', st);
+    ok(bh.bootBoards(st).join() === 'b2' && bh.needsBootBoard('b2', st), 'boot help: forgetting removes only that board');
+    ok(bh.bootBoards({ getItem: () => 'not json', setItem() {} }).length === 0 && bh.bootBoards({ getItem: () => '{"a":1}', setItem() {} }).length === 0, 'boot help: a damaged store is an empty one');
+    // the upload loop
+    const run = async (o) => {
+      const calls = { ports: [], asks: [] };
+      const outs = [...o.outs];
+      const r = await bh.uploadWithBoot({ boardId: 'bd', route: o.route ?? '/dev/cu.A', storage: o.st, ports: async () => o.ports ?? L,
+        ask: async (x) => { calls.asks.push(x); return o.answers.shift() || 'go'; },
+        upload: async (port, onText) => { calls.ports.push(port); const [code, text] = outs.shift(); onText(text); return code; } });
+      return { r, calls };
+    };
+    const BAD = yes[0], GOOD = 'Hard resetting via RTS pin...';
+    let s1 = mem(), x = await run({ st: s1, outs: [[0, GOOD]], answers: [] });
+    ok(x.r.code === 0 && x.calls.asks.length === 0 && !bh.needsBootBoard('bd', s1), 'boot help: a good upload asks nothing and remembers nothing');
+    s1 = mem(); x = await run({ st: s1, outs: [[1, BAD], [0, GOOD]], answers: ['go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 1 && x.calls.asks[0].ok === 'Try again' && !x.calls.asks[0].skip && x.calls.ports.length === 2 && bh.needsBootBoard('bd', s1), 'boot help: a failed connect shows the steps with Try again, uploads again and remembers the board');
+    s1 = mem(); x = await run({ st: s1, outs: [[1, BAD]], answers: ['cancel'] });
+    ok(x.r.cancelled === true && x.r.code === bh.BOOT_CANCELLED, 'boot help: Cancel on the steps stops the upload');
+    s1 = mem(); x = await run({ st: s1, outs: [[2, 'error: x\ncompilation terminated.']], answers: [] });
+    ok(x.r.code === 2 && x.calls.asks.length === 0 && !bh.needsBootBoard('bd', s1), 'boot help: a build error shows no steps and is not remembered');
+    s1 = mem(); x = await run({ st: s1, outs: [[1, BAD], [1, BAD], [1, BAD], [0, GOOD]], answers: ['go', 'go', 'go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 3, 'boot help: Try again goes on as long as the person tries');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [[0, GOOD]], answers: ['go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 1 && x.calls.asks[0].ok === 'Upload' && x.calls.asks[0].skip === true && bh.needsBootBoard('bd', s1), 'boot help: a remembered board shows the steps first with Upload, and a good upload keeps it remembered');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [[0, GOOD]], answers: ['skip'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 1 && !bh.needsBootBoard('bd', s1), 'boot help: "This board does not need it" and a good upload forgets the board');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [[1, BAD], [0, GOOD]], answers: ['skip', 'go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 2 && x.calls.asks[1].ok === 'Try again' && bh.needsBootBoard('bd', s1), 'boot help: skipping the steps and failing to connect keeps the board remembered and asks again');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [], answers: ['cancel'] });
+    ok(x.r.cancelled && x.calls.ports.length === 0, 'boot help: Cancel on the first steps uploads nothing');
+    s1 = mem(); x = await run({ st: s1, route: '/dev/cu.OLD', outs: [[1, BAD], [0, GOOD]], answers: ['go'] });
+    ok(x.calls.ports.join() === '/dev/cu.A,/dev/cu.A', 'boot help: the port that has a new name after a replug is used: ' + x.calls.ports.join());
+    s1 = mem(); x = await run({ st: s1, route: '', outs: [[0, GOOD]], answers: [] });
+    ok(x.calls.ports.join() === '', 'boot help: no port picked stays the tool\'s own choice');
+    s1 = mem(); x = await run({ st: s1, route: 'wifi:10.0.0.5', outs: [[0, GOOD]], answers: [] });
+    ok(x.calls.ports.join() === 'wifi:10.0.0.5', 'boot help: a WiFi route is left alone');
+    ok(bh.waitText('Waiting for the board', 9999) === 'Waiting for the board' && bh.waitText('Waiting for the board', 10000) === bh.SILENT_TEXT, 'boot help: the waiting text changes after 10 seconds');
+    const nst = { cancelled: false }; setTimeout(() => { nst.cancelled = true; }, 150);
+    const t0 = Date.now(); await bh.nap(5000, nst);
+    ok(Date.now() - t0 < 1000, 'boot help: a cancelled wait ends at once');
   }
   // Program over USB (editor/js/usbprog.js, firmware serialProgLine)
   {
