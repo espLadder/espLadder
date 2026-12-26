@@ -1,4 +1,4 @@
-import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW } from './model.js';
+import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW, TP_FW, INSTR_HINT, tpTagNames } from './model.js';
 import { compileProject } from './compiler.js';
 import { parsePackage, crc32, OLD_PACKAGE } from './package.js';
 import { scan, createRuntime, initTable, applyForces } from './vm.js';
@@ -370,7 +370,7 @@ function setInstrType(el, v) {
 }
 // The editable lines of a box instruction, top to bottom (each one is edited in place on the box)
 function boxFields(t) {
-  if (['TON', 'TOF', 'RTO', 'CTU', 'CTD'].includes(t)) return ['tag', 'pre', 'acc'];
+  if ([...TIMERS, 'CTU', 'CTD'].includes(t)) return ['tag', 'pre', 'acc'];
   if (['EQU', 'NEQ', 'GRT', 'LES', 'GEQ', 'LEQ'].includes(t)) return ['a', 'b'];
   if (['ADD', 'SUB', 'MUL', 'DIV'].includes(t)) return ['a', 'b', 'dest'];
   if (t === 'SCL') return ['a', 'inLo', 'inHi', 'outLo', 'outHi', 'dest'];
@@ -868,7 +868,7 @@ function onRungsClick(e) {
       // (double-click or double-tap toggles a bit in Simulate and Online; editing is also in the right-click menu, which a long press opens on touch)
       let ef = null;
       if (cel && cel.t !== 'BR') {
-        const rel = e.clientY - t.getBoundingClientRect().top, tc = ['TON', 'TOF', 'RTO', 'CTU', 'CTD'].includes(cel.t);
+        const rel = e.clientY - t.getBoundingClientRect().top, tc = [...TIMERS, 'CTU', 'CTD'].includes(cel.t);
         const lr = cel.t === 'LIB' ? resolveLib(project, cel) : null;
         const nrows = lr && !lr.error ? 1 + lr.fn.args.length + (lr.fn.ret ? 1 : 0) : 0;
         const row = nrows ? Math.floor((rel - 19) / 15) : -1; // library box: row 0 is the device, then each argument, then the result tag
@@ -1319,7 +1319,7 @@ function forceRefsOf(el) {
   if (!el || el.t === 'BR') return [];
   const refs = [];
   const add = (r) => { const v = typeof r === 'string' ? r.trim() : ''; if (v && !refs.includes(v) && canForce(project, v)) refs.push(v); };
-  if (['TON', 'TOF', 'RTO', 'CTU', 'CTD', 'RES'].includes(el.t)) { add(`${el.tag}.DN`); add(`${el.tag}.ACC`); }
+  if ([...TIMERS, 'CTU', 'CTD', 'RES'].includes(el.t)) { add(`${el.tag}.DN`); add(`${el.tag}.ACC`); }
   else add(el.tag);
   add(el.a); add(el.b); add(el.dest); add(el.ret);
   (el.args || []).forEach(add);
@@ -1445,7 +1445,7 @@ const XREF_READ = {
 };
 const XREF_WRITE = {
   OTE: ['tag'], OTL: ['tag'], OTU: ['tag'],
-  TON: ['tag'], TOF: ['tag'], RTO: ['tag'], CTU: ['tag'], CTD: ['tag'], RES: ['tag'], ONS: ['tag'],
+  TON: ['tag'], TOF: ['tag'], RTO: ['tag'], TP: ['tag'], CTU: ['tag'], CTD: ['tag'], RES: ['tag'], ONS: ['tag'],
   ADD: ['dest'], SUB: ['dest'], MUL: ['dest'], DIV: ['dest'], MOV: ['dest'], CLR: ['dest'],
   SCL: ['dest'],
 };
@@ -2925,6 +2925,9 @@ async function pushProgramUsb(port) {
 }
 // Every program is an LDR6 package, which only firmware PKG_FW and newer reads.
 const needsNewFw = () => !!compileResult.ok;
+// The oldest firmware that runs this program: a TP needs TP_FW, anything else PKG_FW.
+const usesTP = () => tpTagNames(project).size > 0;
+const neededFw = () => (usesTP() ? TP_FW : PKG_FW);
 // Device tags are filled in by firmware 0.2.4 and newer; older firmware leaves them at 0.
 async function warnDevTags(host) {
   if (!project.tags.some((t) => t.kind === 'device')) return;
@@ -3297,7 +3300,7 @@ async function downloadNow() {
   if (!usb && !(await ensureLibFirmware())) return;
   if (!usb && needsNewFw()) {
     let fw = null; try { fw = (await dev.getInfo(project.deviceHost)).fw; } catch { fw = null; }
-    if (fw && verNum(fw) < verNum(PKG_FW)) return fail(`This program needs espLadder ${PKG_FW} or newer, and the board runs ${fw}. Update the firmware first.`, { label: 'Open the Firmware card', run: () => openSection('Firmware (build and flash)') });
+    if (fw && verNum(fw) < verNum(neededFw())) return fail(`This program needs espLadder ${neededFw()} or newer, and the board runs ${fw}. Update the firmware first.`, { label: 'Open the Firmware card', run: () => openSection('Firmware (build and flash)') });
   }
   if (!dlSkipped() && !(await confirmDownload(usb))) return;
   busyShow(usb ? 'Sending the program over USB' : mode === 'live' ? 'Loading your changes into the running board' : 'Sending the program to the board');
@@ -3390,9 +3393,9 @@ async function usbPrepare(port) {
   let info = r.info;
   setDevState(info);
   // 1b. analog and pulse tags need firmware that has them
-  if (needsNewFw() && verNum(info.fw) < verNum(PKG_FW)) {
-    const msg = `This program needs espLadder ${PKG_FW} or newer, and the board runs ${info.fw}.`;
-    const yes = await askDialog({ title: 'Update espLadder on this board?', wide: true, ok: 'Update it', text: `${msg}\n\nDownload can build espLadder ${PKG_FW} for ${b.name} and upload it over USB now, with this project's libraries. The program on the board is kept.` });
+  if (needsNewFw() && verNum(info.fw) < verNum(neededFw())) {
+    const msg = `This program needs espLadder ${neededFw()} or newer, and the board runs ${info.fw}.`;
+    const yes = await askDialog({ title: 'Update espLadder on this board?', wide: true, ok: 'Update it', text: `${msg}\n\nDownload can build espLadder ${neededFw()} for ${b.name} and upload it over USB now, with this project's libraries. The program on the board is kept.` });
     if (!yes) { fail(msg, { label: 'Update it', run: () => download() }); return null; }
     const back = await usbInstallFirmware(`Updating espLadder on ${b.name} over USB...`);
     if (!back) return null;
@@ -4883,7 +4886,7 @@ function openFile(file) {
 
 // ---------- instruction groups and the parameter dialog ----------
 const GROUPS = {
-  timer: ['TON', 'TOF', 'RTO'],
+  timer: ['TON', 'TOF', 'RTO', 'TP'],
   counter: ['CTU', 'CTD', 'RES'],
   compare: ['EQU', 'NEQ', 'GRT', 'LES', 'GEQ', 'LEQ'],
   math: ['ADD', 'SUB', 'MUL', 'DIV', 'SCL', 'MOV', 'CLR'],
@@ -4904,7 +4907,7 @@ const TOOLBAR_GROUPS = [
   { g: 'Contacts',  items: ['XIC', 'XIO'] },
   { g: 'Coils',     items: ['OTE', 'OTL', 'OTU'] },
   { g: 'Structural',items: ['RUNG', 'BR'] },
-  { g: 'Timer',     items: ['TON', 'TOF', 'RTO'] },
+  { g: 'Timer',     items: ['TON', 'TOF', 'RTO', 'TP'] },
   { g: 'Counter',   items: ['CTU', 'CTD', 'RES'] },
   { g: 'Compare',   items: ['EQU', 'NEQ', 'GRT', 'LES', 'GEQ', 'LEQ'] },
   { g: 'Math',      items: ['ADD', 'SUB', 'MUL', 'DIV', 'MOV', 'CLR'] },
@@ -4930,7 +4933,7 @@ function renderPaletteButtons() {
   for (const t of list) {
     const b = document.createElement('button');
     b.dataset.ins = t;
-    b.title = `${t} – ${INSTR_NAMES[t] || t}`;
+    b.title = `${t} – ${INSTR_NAMES[t] || t}${INSTR_HINT[t] ? `. ${INSTR_HINT[t]}` : ''}`;
     b.setAttribute('aria-label', INSTR_NAMES[t] || t);
     const ico = TOOLBAR_ICONS[t];
     b.innerHTML = ico ? `<svg viewBox="0 0 40 24" aria-hidden="true">${ico}</svg>` : `<span class="tbtext">${esc(t)}</span>`;
@@ -5062,7 +5065,7 @@ function openParamDialog(path) {
   const d = document.createElement('div');
   d.id = 'tagdlg';
   d.className = 'tagdlg';
-  const isTC = () => ['TON', 'TOF', 'RTO', 'CTU', 'CTD', 'RES'].includes(el.t);
+  const isTC = () => [...TIMERS, 'CTU', 'CTD', 'RES'].includes(el.t);
   // library functions: fields come from the manifest (arg0, arg1 ... and the result tag)
   const libInfo = () => (el.t === 'LIB' ? resolveLib(project, el) : null);
   const fieldsOf = () => {
@@ -5130,7 +5133,7 @@ function openParamDialog(path) {
       if (f === 'prog') return `<label class="prow"><span>Program to run</span><select data-f="prog"><option value="">choose...</option>${project.programs.filter((p) => p !== cur).map((p) => `<option ${el.prog === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`;
       return `<label class="prow"><span>${PARAM_LABEL[f]}</span><input data-f="${f}" data-sug="${f === 'tag' || f === 'dest' ? 'tag' : 'op'}" value="${esc(el[f] ?? '')}" autocomplete="off" spellcheck="false"><small class="perr muted" data-e="${f}"></small></label>`;
     }).join('');
-    const pre = ['TON', 'TOF', 'RTO', 'CTU', 'CTD'].includes(el.t) ? `<label class="prow"><span>${TIMERS.includes(el.t) ? 'Preset (ms)' : 'Preset (counts)'}</span><input type="number" data-f="@preset"></label>` : '';
+    const pre = [...TIMERS, 'CTU', 'CTD'].includes(el.t) ? `<label class="prow"><span>${TIMERS.includes(el.t) ? 'Preset (ms)' : 'Preset (counts)'}</span><input type="number" data-f="@preset"></label>` : '';
     const lr = libInfo();
     const sameInst = lr && !lr.error ? project.libs.filter((l) => l.id === lr.inst.id) : [];
     const head = lr ? (lr.error ? `<h4>LIB <span class="muted">${esc(lr.error)}</span></h4>` : `<h4>${esc(lr.fn.name)} <span class="muted">${esc(lr.fn.label || '')}</span></h4>
@@ -5138,7 +5141,7 @@ function openParamDialog(path) {
       <label class="prow"><span>Instruction</span><input data-f="fn" data-sug="list" data-sug-list="${esc(JSON.stringify((lr.man.functions || []).map((f) => ({ v: f.name, k: f.label || '' }))))}" value="${esc(lr.fn.name)}" autocomplete="off" spellcheck="false" style="text-transform:uppercase"></label><datalist id="dlgFns">${lr.man.functions.map((f) => `<option value="${esc(f.name)}">${esc(f.label || '')}</option>`).join('')}</datalist>`)
       : `<h4>${el.t} <span class="muted">${esc(INSTR_NAMES[el.t])}</span></h4>`;
     d.innerHTML = `${head}
-      ${rows}${pre}
+      ${rows}${pre}${INSTR_HINT[el.t] ? `<p class="muted small">${esc(INSTR_HINT[el.t])}</p>` : ''}
       <div class="row"><button class="primary" data-a="ok">OK</button></div>`;
     hints();
   };
