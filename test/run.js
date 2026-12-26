@@ -3124,5 +3124,32 @@ if (gpp.status === 0) {
   ok(!/<\/b> <span class="regtag/.test(app + html), 'no label is spaced from its text by a typed space');
 }
 
+// ---- the board form (ticket 5) ----
+{
+  const { formHtml, newBoardDef, idFromName, parseBoardText, boardText, errorKey, TEMPLATE_CHIPS } = await import('../editor/js/boardform.js');
+  const defs = [...JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards, JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'))];
+  for (const d of defs) {
+    const before = JSON.stringify(d);
+    const html = formHtml(JSON.parse(before), false);
+    ok(html.includes(`value="${d.name.replace(/"/g, '&quot;')}"`) && JSON.stringify(d) === before, `${d.id}: the form draws and does not change the definition`);
+    // opening and saving without a change: JSON view to the object and back, then checkBoard and the saved copy are the same
+    const back = parseBoardText(boardText(d)).def;
+    ok(JSON.stringify(back) === before && JSON.stringify(boardSource(checkBoard(back).board)) === JSON.stringify(boardSource(checkBoard(d).board)), `${d.id}: opening and saving without a change gives the same definition`);
+  }
+  ok(parseBoardText('```json\n{"a":1}\n```').def.a === 1 && /not valid JSON/.test(parseBoardText('{ nope').error) && /JSON object/.test(parseBoardText('[1]').error), 'JSON text: a fence is taken off, bad text says why');
+  ok(TEMPLATE_CHIPS.join() === 'ESP32,ESP32-S3,ESP32-C3,ESP32-C6', 'the new board chips are ESP32, S3, C3 and C6');
+  for (const c of TEMPLATE_CHIPS) {
+    const t = { ...newBoardDef(c), name: 'My test board', id: 'my_test_board' };
+    const r = checkBoard(t);
+    ok(r.errors.length === 0, `new ${c} board passes checkBoard: ${r.errors.join('; ')}`);
+    const all = [...t.pins, ...t.reserved].map((p) => p.pin);
+    ok(new Set(all).size === all.length && t.reserved.length > 0 && t.pins.some((p) => p.warn), `new ${c} board: no pin twice, has reserved pins and boot warnings`);
+  }
+  ok(newBoardDef('ESP32').pins.filter((p) => p.caps === 'i').map((p) => p.pin).join() === '34,35,36,39' && newBoardDef('ESP32-C6').pio.platform.includes('pioarduino'), 'chip facts: ESP32 input only pins, C6 on the pioarduino platform');
+  ok(idFromName('Waveshare S3 PoE (8 in)') === 'waveshare_s3_poe_8_in' && idFromName('A') === 'a_board' && idFromName('  ') === '' && idFromName('Mine', (x) => x === 'mine') === 'mine_2', 'the id is made from the name');
+  ok(errorKey('"name" is missing or too long') === 'name' && errorKey('pins[3] needs a "pin" number from 0 to 54') === 'pin:3' && errorKey('pins pin 12: "caps" must be "io", "i" or "o"') === 'pinno:12'
+    && errorKey('"ethernet.cs" must be a GPIO number') === 'eth.cs' && errorKey('requires "tca9554" pins[0]: "ch" is the pin\'s place') === 'reqid:tca9554' && errorKey('"id" needs 3 to 40', true) === 'name' && errorKey('"id" needs 3 to 40') === null, 'errors find their field');
+}
+
 console.log(`${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);
