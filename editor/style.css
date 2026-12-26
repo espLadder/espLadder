@@ -395,8 +395,11 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .ico.spinning svg { animation: busyspin .7s linear infinite; }
 .ico svg .fill { fill: currentColor; }
-#btnRun svg { color: #1a8f3c; }
-#btnStop svg { color: #c93030; }
+/* Run/Stop beside Download: what clicking does. Red square stops a running board, green triangle runs a stopped one, grey when unknown. */
+.runstop svg path.play, .runstop svg rect.stop { fill: currentColor; stroke: none; display: none; }
+.runstop.isrun svg rect.stop { display: inline; } .runstop.isrun { color: var(--bad); }
+.runstop.isstop svg path.play { display: inline; } .runstop.isstop { color: var(--on); }
+.runstop:disabled svg path.play { display: inline; } .runstop:disabled { color: var(--off); }
 .ico:disabled svg { opacity: .4; }
 
 .modesel { font-weight: 600; min-width: 110px; }
@@ -662,3 +665,19 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 /* shared registry (browse.js) */
 .regtag { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--on); color: var(--on); }
 .regtag.warn { border-color: var(--warn); color: var(--warn); }
+/* Tag properties popup */
+.tpform { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.tpform label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tpform input:not([type=checkbox]), .tpform select { flex: 0 0 60%; }
+/* a pasted library definition that failed the check */
+.manerr { border: 1px solid var(--bad); border-radius: 6px; padding: 6px 10px; margin: 6px 0; }
+.manerr ul { margin: 4px 0 6px 18px; padding: 0; max-height: 180px; overflow: auto; }
+/* library updates: the Update mark, the notes and the +/- list of instructions and settings */
+.upmark { margin-left: 6px; border-color: var(--accent, #2563eb); color: var(--accent, #2563eb); }
+.upnotes { max-height: 30vh; overflow: auto; }
+.updiff { margin: 6px 0; }
+.updiff .dl { font: 12px ui-monospace, Consolas, monospace; padding: 1px 6px; white-space: pre-wrap; }
+.updiff .dl.add { background: #e6ffec; color: #116329; }
+.updiff .dl.del { background: #ffebe9; color: #82071e; }
+.lvfirst { display: flex; gap: 8px; align-items: center; margin: 4px 0; } .lvfirst input { width: 80px; }
+.lvpins input { width: 90px; } .lvpins input[data-lvpin="name"] { width: 140px; }

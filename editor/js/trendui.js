@@ -1,7 +1,7 @@
 // Trends tab: scan-exact capture of chosen tags with a trigger, plotted as lanes (BOOL on/off, INT/REAL lines).
 // Capture runs on the board (firmware trend_core.h, Online mode) or in the JS VM (Simulate mode, trend.js).
 import { TrendCore, TM, TR } from './trend.js';
-import { MEMBERS, BOOL_MEMBERS, tagSlot, tagByName } from './model.js';
+import { MEMBERS, BOOL_MEMBERS, REAL_MEMBERS, tagLayout, tagSlot, tagByName } from './model.js';
 import { fromHex } from './package.js';
 import * as dev from './device.js';
 
@@ -31,9 +31,9 @@ export function createTrendUI(ctx) {
   function refs() {
     const out = [];
     for (const t of project().tags) {
-      const ty = t.type || 'BOOL';
+      const ty = t.type || 'BOOL', lay = tagLayout(t);
       out.push({ ref: t.name, kind: ty === 'BOOL' ? 'bool' : ty === 'REAL' ? 'real' : ty === 'INT' ? 'int' : 'struct' });
-      if (MEMBERS[ty]) for (const m of Object.keys(MEMBERS[ty])) out.push({ ref: `${t.name}.${m}`, kind: (BOOL_MEMBERS[ty] || []).includes(m) ? 'bool' : 'int', sub: true });
+      if (MEMBERS[lay]) for (const m of Object.keys(MEMBERS[lay])) out.push({ ref: `${t.name}.${m}`, kind: (BOOL_MEMBERS[lay] || []).includes(m) ? 'bool' : (REAL_MEMBERS[lay] || []).includes(m) ? 'real' : 'int', sub: true });
     }
     return out.filter((r) => r.kind !== 'struct');
   }

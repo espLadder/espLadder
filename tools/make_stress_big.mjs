@@ -9,7 +9,8 @@ import { newProject } from '../editor/js/model.js';
 import { compileProject } from '../editor/js/compiler.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const boards = JSON.parse(fs.readFileSync(path.join(here, '../editor/boards.json'), 'utf8')).boards;
+import { checkBoard } from '../editor/js/boardcheck.js';
+const boards = JSON.parse(fs.readFileSync(path.join(here, '../test/fixtures/boards.json'), 'utf8')).boards.map((d) => checkBoard(d).board);  // test boards: espLadder has none built in
 const v3 = boards.find((b) => b.id.endsWith('v3'));
 const out = process.argv[2] || path.join(here, '../stress-test-big.ladder.json');
 

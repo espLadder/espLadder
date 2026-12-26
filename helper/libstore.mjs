@@ -9,7 +9,7 @@
 // whoever last wrote it.
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkManifest, BUILTIN } from '../editor/js/libs.js';
+import { checkManifest } from '../editor/js/libs.js';
 import { lintManifest, tierOf } from '../editor/js/reglint.js';
 
 export const STORE_ID = /^[a-z][a-z0-9_]{0,63}$/i;
@@ -21,7 +21,6 @@ const fileOf = (dir, id) => path.join(dir, `${id}.json`);
 export function saveLibrary(dir, man) {
   if (!man || typeof man !== 'object' || Array.isArray(man)) throw new Error('not a manifest');
   if (typeof man.id !== 'string' || !STORE_ID.test(man.id)) throw new Error('the library id is not a plain name');
-  if (BUILTIN[man.id]) throw new Error(`${man.id} is built in, there is nothing to save`);
   const bad = checkManifest(man);
   if (bad.length) throw new Error(bad.slice(0, 4).join('; '));
   const text = JSON.stringify(man, null, 1);
@@ -56,7 +55,7 @@ export function listLibraries(dir) {
     const m = /^(.+)\.json$/.exec(n);
     if (!m) continue;
     const r = readLibrary(dir, m[1]);
-    if (r) out.push({ id: r.data.id, name: String(r.data.name), version: typeof r.data.version === 'string' ? r.data.version : null, tier: r.tier, functions: (r.data.functions || []).length });
+    if (r) out.push({ id: r.data.id, name: String(r.data.name), version: typeof r.data.version === 'string' ? r.data.version : null, tier: r.tier, functions: (r.data.functions || []).length, description: typeof r.data.description === 'string' ? r.data.description.slice(0, 300) : '' });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }

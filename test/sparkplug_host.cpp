@@ -54,7 +54,7 @@ static int modeDump() {
   int32_t v[4] = { 1, mqtt_asI(-12.5f), -42, 9 };
   uint8_t sel[4] = { 0, 1, 1, 1 };
   const uint64_t TS = 1700000000123ULL;
-  SpCtx nb = { map, 4, v, nullptr, TS, true, 7, true , nullptr, nullptr, nullptr, true}, nd = { map, 4, v, sel, TS + 5, false, -1, false , nullptr, nullptr, nullptr}, db = { map, 4, v, nullptr, TS, true, -1, false , nullptr, nullptr, nullptr, true};
+  SpCtx nb = { map, 4, v, nullptr, TS, true, 7, true , nullptr, nullptr, nullptr, true}, nd = { map, 4, v, sel, TS + 5, false, -1, false , nullptr, nullptr, nullptr, false}, db = { map, 4, v, nullptr, TS, true, -1, false , nullptr, nullptr, nullptr, true};
   uint8_t b[512];
   struct { const char* k; SpCtx* x; uint64_t ts; int seq; } L[] = { { "NBIRTH", &nb, TS, 0 }, { "NDATA", &nd, TS + 5, 255 }, { "DBIRTH", &db, TS, 1 } };
   for (auto& l : L) { int n = sp_encode_buf(b, sizeof b, l.ts, l.seq, sp_src, l.x); printf("%s %s\n", l.k, hex(b, (size_t)n).c_str()); }
@@ -87,23 +87,23 @@ int main(int argc, char** argv) {
   CHECK(enc(0, 0, sp_src, &nb2) == gold("NBIRTH_NOTS"));   // no clock: no timestamps at all
   int32_t v1[5] = { 0, mqtt_asI(22.25f), INT32_MAX, 77, 0 };
   uint8_t sel[5] = { 1, 1, 1, 1, 0 };
-  SpCtx nd = { map, nm, v1, sel, TS + 50, false, -1, false , nullptr, nullptr, nullptr};  // changed tags only (here all publish tags), no datatype
+  SpCtx nd = { map, nm, v1, sel, TS + 50, false, -1, false , nullptr, nullptr, nullptr, false};  // changed tags only (here all publish tags), no datatype
   CHECK(enc(TS + 50, 1, sp_src, &nd).size() > 20);
   // the metrics follow the map order, so build the golden's order (Temp, Cnt, Run) with its own map
   {
     MqttEntry m2[3]; mqtt_parse_map("1 f 1 Temp\n2 i 1 Cnt\n0 b 1 Run\n", m2, 3, 1024);
     int32_t v[3] = { mqtt_asI(22.25f), INT32_MAX, 0 };
-    SpCtx x = { m2, 3, v, nullptr, TS + 50, false, -1, false , nullptr, nullptr, nullptr};
+    SpCtx x = { m2, 3, v, nullptr, TS + 50, false, -1, false , nullptr, nullptr, nullptr, false};
     CHECK(enc(TS + 50, 1, sp_src, &x) == gold("NDATA"));
   }
   SpCtx db = { map, nm, v0, nullptr, TS, true, -1, false , nullptr, nullptr, nullptr, true};
   CHECK(enc(TS, 1, sp_src, &db) == gold("DBIRTH"));
-  SpCtx none = { map, 0, v0, nullptr, 0, true, -1, false , nullptr, nullptr, nullptr};
+  SpCtx none = { map, 0, v0, nullptr, 0, true, -1, false , nullptr, nullptr, nullptr, false};
   CHECK(enc(TS, 7, sp_src, &none) == gold("DDEATH"));
   {  // negative Int32 is the uint32 two's complement: a 5 byte varint
     MqttEntry m1[1]; mqtt_parse_map("0 i 1 N\n", m1, 1, 8);
     int32_t v[1] = { INT32_MIN };
-    SpCtx x = { m1, 1, v, nullptr, 0, false, -1, false , nullptr, nullptr, nullptr};
+    SpCtx x = { m1, 1, v, nullptr, 0, false, -1, false , nullptr, nullptr, nullptr, false};
     CHECK(enc(0, -1, sp_src, &x) == "12" "09" "0a014e" "50" "8080808008");
   }
 
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
     CHECK(cl == (size_t)n);
     if (bd == 0) { CHECK(strlen((const char*)w) == 12); }    // without the fix the will would lose its last byte
     // the same value is what the NBIRTH carries
-    SpCtx b = { nullptr, 0, nullptr, nullptr, TS, true, bd, true , nullptr, nullptr, nullptr};
+    SpCtx b = { nullptr, 0, nullptr, nullptr, TS, true, bd, true , nullptr, nullptr, nullptr, false};
     uint8_t nbuf[128];
     int bn = sp_encode_buf(nbuf, sizeof nbuf, TS, 0, sp_src, &b);
     Got gw, gb; memset(&gw, 0, sizeof gw); memset(&gb, 0, sizeof gb);
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 64; i++) l += snprintf(txt + l, sizeof txt - (size_t)l, "%d %c 3 Area%d/Equipment%d/Value_%d_abcdefghijklmnopqrstuvwxyz0123\n", i, "bif"[i % 3], i / 8, i % 8, i);
     CHECK(mqtt_parse_map(txt, big, 64, 1024) == 64);
     for (int i = 0; i < 64; i++) vals[i] = i % 3 == 2 ? mqtt_asI(1.5f * (float)i) : -i * 1000;
-    SpCtx x = { big, 64, vals, nullptr, TS, true, 9, true , nullptr, nullptr, nullptr};
+    SpCtx x = { big, 64, vals, nullptr, TS, true, 9, true , nullptr, nullptr, nullptr, false};
     size_t n = sp_payload_size(TS, 0, sp_src, &x);
     printf("64 tag NBIRTH is %zu bytes\n", n);
     CHECK(n > 3000 && n < 6000);

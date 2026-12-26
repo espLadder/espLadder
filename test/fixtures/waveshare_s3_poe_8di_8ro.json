@@ -1,0 +1,68 @@
+{
+  "format": "espladder-board",
+  "id": "waveshare_s3_poe_eth_8di_8ro",
+  "name": "Waveshare ESP32-S3-POE-ETH-8DI-8RO",
+  "chip": "ESP32-S3",
+  "network": ["ethernet", "wifi"],
+  "pins": [
+    { "pin": 0, "caps": "io", "name": "BOOT", "warn": "BOOT button, boot strap" },
+    { "pin": 4, "caps": "io", "name": "DI1", "invert": true, "pull": "up" },
+    { "pin": 5, "caps": "io", "name": "DI2", "invert": true, "pull": "up" },
+    { "pin": 6, "caps": "io", "name": "DI3", "invert": true, "pull": "up" },
+    { "pin": 7, "caps": "io", "name": "DI4", "invert": true, "pull": "up" },
+    { "pin": 8, "caps": "io", "name": "DI5", "invert": true, "pull": "up" },
+    { "pin": 9, "caps": "io", "name": "DI6", "invert": true, "pull": "up" },
+    { "pin": 10, "caps": "io", "name": "DI7", "invert": true, "pull": "up" },
+    { "pin": 11, "caps": "io", "name": "DI8", "invert": true, "pull": "up" },
+    { "pin": 46, "caps": "io", "name": "BUZZER", "warn": "Buzzer, boot strap" }
+  ],
+  "reserved": [
+    { "pin": 17, "why": "RS485 TX" },
+    { "pin": 18, "why": "RS485 RX" },
+    { "pin": 19, "why": "USB D-" },
+    { "pin": 20, "why": "USB D+" },
+    { "pin": 26, "why": "flash" },
+    { "pin": 27, "why": "flash" },
+    { "pin": 28, "why": "flash" },
+    { "pin": 29, "why": "flash" },
+    { "pin": 30, "why": "flash" },
+    { "pin": 31, "why": "flash" },
+    { "pin": 32, "why": "flash" },
+    { "pin": 33, "why": "PSRAM" },
+    { "pin": 34, "why": "PSRAM" },
+    { "pin": 35, "why": "PSRAM" },
+    { "pin": 36, "why": "PSRAM" },
+    { "pin": 37, "why": "PSRAM" },
+    { "pin": 43, "why": "UART0 TX" },
+    { "pin": 44, "why": "UART0 RX" }
+  ],
+  "led": { "pin": 38, "type": "rgb" },
+  "ethernet": { "chip": "w5500", "cs": 16, "sck": 15, "miso": 14, "mosi": 13, "int": 12 },
+  "i2c": { "sda": 42, "scl": 41 },
+  "requires": [
+    {
+      "id": "tca9554",
+      "settings": { "address": 32 },
+      "pins": [
+        { "ch": 0, "number": 101, "name": "RELAY1" },
+        { "ch": 1, "number": 102, "name": "RELAY2" },
+        { "ch": 2, "number": 103, "name": "RELAY3" },
+        { "ch": 3, "number": 104, "name": "RELAY4" },
+        { "ch": 4, "number": 105, "name": "RELAY5" },
+        { "ch": 5, "number": 106, "name": "RELAY6" },
+        { "ch": 6, "number": 107, "name": "RELAY7" },
+        { "ch": 7, "number": 108, "name": "RELAY8" }
+      ]
+    }
+  ],
+  "pio": {
+    "platform": "https://github.com/pioarduino/platform-espressif32/releases/download/53.03.13/platform-espressif32.zip",
+    "board": "esp32-s3-devkitc-1",
+    "flags": ["-DBOARD_HAS_PSRAM", "-DARDUINO_USB_CDC_ON_BOOT=1"],
+    "extra": [
+      "board_upload.flash_size = 16MB",
+      "board_build.partitions = default_16MB.csv",
+      "board_build.arduino.memory_type = qio_opi"
+    ]
+  }
+}

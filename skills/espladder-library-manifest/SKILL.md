@@ -5,112 +5,98 @@ description: "Turn an Arduino/PlatformIO library, or an idea with no library yet
 
 # espLadder library manifest writer
 
-Use this when someone using espLadder (the tag based ladder editor for ESP32) gives you an Arduino or PlatformIO library and wants to call it from ladder logic, or describes something that has no library yet (see "When there is no existing library" below). You read the library and write ONE JSON manifest. The espLadder app does not import or scan libraries for this flow. The user pastes your manifest into Library Manager > "Paste a manifest...", then builds and uploads the firmware once. Never ask the user to change editor or firmware code.
+Use this when someone using espLadder (the tag based ladder editor for ESP32) wants hardware or code to be usable from ladder logic: an Arduino or PlatformIO library, a chip with no library, or an idea ("a moving average"). You write ONE JSON manifest. The user pastes it into Add library > Add your own > "Paste a library definition..." (the app calls it a "library definition"; use that name with the user) and the next Download builds it into the firmware. Never ask the user to change editor or firmware code. espLadder has no built-in libraries: every chip, screen or sensor is a library.
 
-## Inputs
-A library name, a GitHub or PlatformIO registry URL, or pasted header/source/README. If you have web access, read the README, the main header, the .cpp and one example. If you cannot read the library, say so and ask for the header and README. Do not guess method behavior from names alone: read what each argument really does (for DHT, `readTemperature(bool S)` means S = Fahrenheit).
+## Pick the kind first
+- **Functions library**: ladder instructions that call code (a sensor read, a filter). Most Arduino libraries. Sections 1 to 3.
+- **Pins library** (`"pins"`): a chip that adds pins (relay or input expander, ADC, DAC, PWM chip). The user numbers the pins (100 to 9999) and puts tags on them like on the board's own pins. No ladder instructions are needed. Section 4.
+- Analog in, analog out, pulse in and pulse out on a GPIO of the board are tag kinds, not libraries.
 
-## Output
-1. One fenced JSON block with the whole manifest (and nothing else inside it).
-2. Then a short list: PlatformIO dependency name, which settings to set after adding (pin and so on), anything not exposed and why, anything unverified.
-No em dashes in prose. Keep notes brief.
+## Inputs and output
+Input: a library name, URL, or pasted header and README. Read the README, the main header and one example; if you cannot, say so and ask. Never guess what an argument does from its name.
+Output: one fenced JSON block (nothing else inside), then a short list: PlatformIO dependency, settings to set, anything not exposed and why, anything unverified. No em dashes.
 
-## Manifest format
+## 1. Manifest format
 ```
 { "id": "dht", "name": "DHT temperature and humidity",
-  "include": ["DHT.h"],                      // headers
-  "deps": ["adafruit/DHT sensor library"],   // PlatformIO lib_deps names, exact registry name
-  "preamble": "",                             // optional C++ at file level (helpers, defines)
-  "files": {},                                // optional, a library you wrote yourself, see "When there is no existing library"
-  "type": "DHT",                              // C++ class, required when "new" is used
-  "settings": [ {"name":"pin","type":"int","label":"Data pin (GPIO)","default":4} ],  // per instance, int or bool, set in the app, no rebuild
+  "description": "Reads temperature and humidity from a DHT11 or DHT22 sensor on one pin.",
+  "version": "1.0.0",                        // x.y.z, raise it on every change
+  "changes": [ { "version": "1.0.0", "notes": "First version." } ],   // newest first
+  "include": ["DHT.h"], "deps": ["adafruit/DHT sensor library"],   // exact PlatformIO registry names
+  "preamble": "",                             // optional file level C++
+  "files": {},                                // optional, a library you wrote, see section 5
+  "type": "DHT",                              // C++ class, required with "new"
+  "settings": [ {"name":"pin","type":"pin","label":"Data pin"} ],  // per instance, set in the app, no rebuild
   "new": "new DHT(pin, model)",               // settings are in scope by name
-  "init": "{obj}.begin();",                   // optional, runs once when a program loads
-  "post": "",                                 // optional, runs after a scan in which any function of the instance ran
+  "init": "{obj}.begin();",                   // optional, once when a program loads
+  "post": "",                                 // optional, after a scan in which a function of the instance ran
   "functions": [ { "id":"tc", "name":"DHT_TEMP_C", "label":"Result is the temperature in degrees C",
       "args": [], "ret": "float", "expr": "{obj}.readTemperature(false)" } ] }
 ```
-Argument fields: `name` (valid C++ name, in scope in the code), `type` (int, float, bool, string), `default` (string, may be empty meaning the user must fill it), `label` (plain words shown in the popup, use this instead of cryptic names), `unit` (ms, %, Hz), `help` (one extra sentence), `choices` (`[{"v":"0","t":"Celsius"},{"v":"1","t":"Fahrenheit"}]`, at least two, `default` must be one of the v values).
-Function: `id` (letters, digits, underscore, unique), `name` (the ladder instruction), `label`, `args`, `ret` (float, int, bool or null), and exactly one of `expr` (a C++ expression returning `ret`, requires `ret`) or `code` (statements).
+`description`, `version`, `changes` are always written. When changing a library the user has, raise `version` (last number a fix, middle new instructions or settings, first one removed or changed meaning), keep old `changes` and add one on top saying what changed and what the user must do.
+Argument: `name` (C++ name), `type` (int, float, bool, string), `default` (string; empty means the user must fill it), `label`, `unit`, `help`, `choices` (`[{"v":"0","t":"Celsius"},...]`, at least two, `default` one of them).
+Function: `id` (unique), `name`, `label`, `args`, `ret` (float, int, bool, null), and exactly one of `expr` (returns `ret`) or `code` (statements). Optional `off` (statements, no arguments in scope): what to do when the rung is no longer true, run once. Needed for anything that must not stay on (output, relay, PWM). Say so in the label.
 
-Optional `off` (statements, same `{obj}` rules, no arguments in scope): what to do when the rung that called the function is no longer true. A function only runs while its rung is true, so anything that should not stay on after the rung goes false (an output level, a relay, a motor, a PWM duty) needs an `off`, for example `"off": "{obj}.set(0);"`. It runs once when the function stops being called, not on every scan, and not while another rung still calls the same function. Say so in the `label` ("... Output goes to 0 when the rung is false"). Leave it out for functions that only read something or do a one time action.
+## 2. C++ rules in code and expr
+- `{obj}` is a REFERENCE: `{obj}.method()`, never `->`. It exists only with `new`. A library with only static or global calls omits `new` and `type`.
+- Settings are `int` variables in scope inside `new`; a `pin` is the GPIO number (-1 when unset; Download stops on that). Arguments: float is `float`, int is `int32`, bool `bool`, string `const char*`.
+- A function runs every scan while its rung is true: never block (no delay()). For slow calls, cache the value and refresh on a timer.
+- Returns are numbers only. Turn pointers, strings, enums into numbers; for a failed read return a sentinel and name it in the label.
 
-## C++ rules inside code and expr
-- `{obj}` expands to a REFERENCE to the object: write `{obj}.method()`, never `{obj}->method()`. It only exists when `new` is set. For libraries with static or global-only APIs (no object), omit `new` and `type`, and call the global functions directly, put any globals in `preamble`.
-- Settings are plain `int` variables in scope inside `new`. Arguments are in scope by name: float -> `float`, int -> `int32`, bool -> `bool`, string -> `const char*`.
-- A function runs every scan while its rung is true, so do not block (no delay(), no long waits). If the library call is slow, tell the user, or cache the last good value in `preamble` or in a member and only refresh on a timer.
-- Returns are numbers only (int, float, bool). Convert pointers, strings, enums and structs into numbers. If a read can fail, return a clear sentinel and say which one in the label (for example NaN becomes -1000, say so).
-- No objects or pointers cross into ladder. Everything the user sees is a tag, a number or a choice.
+## 3. Naming and style
+- Instruction: UPPER_CASE `LIBRARY_THING`, 2 to 24 chars, one meaning each (DHT_TEMP_C and DHT_TEMP_F, not a flag). Reads are nouns, actions verbs.
+- Label: one plain sentence for a controls tech. Reads start "Result is ..." with units; actions start with a verb.
+- Every argument has a `label`, a `unit` if any, a sensible `default`, `choices` for pick lists. Fix hidden arguments in the code.
+- 2 to 6 instructions, not the whole API. At most 8 settings. Every GPIO is a `"type": "pin"` setting (no `default` unless the chip has a normal one), never `int`.
+- id: short lowercase, unique, not `mqtt`. Say roughly what the library adds to flash when over a few KB (the board's app slot has about 400 KB left on a 4 MB board).
 
-## Naming and style (be consistent across every library)
-- Instruction name: UPPER_CASE, `LIBRARY_THING`, 2 to 24 chars, letters, digits and underscore. One meaning per instruction. Do not make one instruction with a flag if two instructions read clearer (DHT_TEMP_C and DHT_TEMP_F, not READ_TEMP with an S flag). Reading instructions use a noun (DHT_HUMIDITY); acting instructions use a verb (SERVO_WRITE, PULSE_RESET).
-- Label: one plain sentence a controls tech understands. Reads start with "Result is ..." and include units. Actions start with a verb ("Set ...", "Draw ..."). Say what a false rung or an error does if it matters.
-- Arguments: give every argument a `label` in plain words, a `unit` when it has one, a sensible `default`, and `choices` for anything that is really a pick list (units, modes, on/off, enum values). Hide arguments the user should never touch by fixing them in the code.
-- Heavy libraries cost flash. The board's app slot is limited (espLadder itself is about 900 KB, a 4 MB board on the default partition scheme has about 400 KB left). Say roughly what the library adds when it is more than a few KB (display libraries with fonts, TLS, JSON parsers).
-- Prefer fewer, useful instructions over a copy of the whole API. Skip setup and low level calls that `init` or settings already cover. Group related reads. Typical sensor: 2 to 6 instructions.
-- Settings: pins, addresses, counts, models. Label each in plain words with the allowed values.
-- id is lowercase and short, unique, not one of the built ins (oled, mqtt, pulse, ain, aout).
+## 4. Pins libraries
+Add `pins` to the manifest. Example, the TCA9554 (8 pins on an I2C chip):
+```
+{ "id": "tca9554", "name": "TCA9554 digital I/O chip", "version": "1.0.0",
+  "description": "8 digital pins on an I2C chip, each an input or an output.",
+  "changes": [ { "version": "1.0.0", "notes": "First version." } ],
+  "include": ["pinlib.h"], "deps": [],
+  "preamble": "class Tca9554Pins : public PinLib { public: explicit Tca9554Pins(int addr) : addr_((uint8_t)addr) { n = 8; } bool setup(PinBus& bus) override {...} bool readInputs(PinBus& bus) override {...} bool writeOutputs(PinBus& bus) override {...} bool enable(PinBus& bus) override {...} private: uint8_t addr_; };",
+  "type": "Tca9554Pins", "new": "new Tca9554Pins(addr)",
+  "settings": [ {"name":"sda","type":"pin","role":"sda","label":"SDA pin"}, {"name":"scl","type":"pin","role":"scl","label":"SCL pin"},
+                {"name":"addr","type":"int","role":"address","label":"Address","default":32} ],
+  "pins": [ { "count": 8, "kinds": ["input","output"] } ] }
+```
+The method bodies are cut short in the example; write each in full (a few lines of register writes and reads).
+- `pins`: up to 4 groups `{ "count", "kinds", "pull", "ranges", "sharedFreq" }`, 64 channels in all, numbered from 0 across the groups. `kinds`: `input`, `output`, `analogIn`, `analogOut`, `pulseIn`, `pulseOut`. `pull`: `["up","down"]` if the chip has them. A pins library needs no `functions`.
+- `role` on a setting tells espLadder where the library is wired: `sda`, `scl`, `address` (type int), `sck`, `miso`, `mosi`, `cs`, `freq`. It checks wires (two chips may share SDA and SCL, nothing else) and fills them from the board's `i2c`. A role is not a function argument.
+- `ranges` (analog groups, 1 to 3): `[ { "unit": "V", "min": 0, "max": 10 }, { "unit": "mA", "min": 4, "max": 20 } ]`. The tag picks one in Tag properties (the first is the default); the order is the number the C++ sees in `range[ch]`. A range is a program setting: changing it needs a Download, not a firmware build. An analog value is the unit x 1000 as an int (12.5 mA is 12500, -4.56 mV is -4560) and is held to its range. An analog out goes to 0 at stop, or to the range's lowest value when 0 is outside it.
+- `sharedFreq: true` (on a `pulseOut` group): the chip has one PWM frequency for all pins. Add a setting with `"role": "freq"` and pass it to the constructor; `.FREQ` of the tags is then read only. A pulse out value is the duty 0 to 100.
+- `scan`: `"background"` for a slow chip (an ADC conversion takes milliseconds): a task on core 0 reads and writes it and the scan uses the latest values. Leave it out for chips that answer in under a millisecond or so.
+- The class derives from `PinLib` (include `pinlib.h`), sets `n` (channels) in the constructor and overrides what the chip needs. It never starts Wire or SPI: espLadder gives each call a `PinBus& bus` (`bus.write(addr, buf, n)`, `bus.read(addr, reg, buf, n)`, both return true when the chip answered).
+  - `setup`: everything except turning outputs on (polarity, modes). `readInputs`: fill `val[ch]` for channels with `kind[ch] == PIN_DIN / PIN_AIN / PIN_PIN`. `writeOutputs`: send `val[ch]` of `PIN_DOUT / PIN_AOUT / PIN_POUT` channels (inversion and range are already applied; `freq[ch]` is the asked frequency). `enable`: make output channels outputs.
+  - Power-up order is done for you: `setup`, then `writeOutputs` (everything off), then `enable`. Do not call them yourself. A chip whose output register powers up high must be written off before its direction is set.
+  - `range[ch]` is the tag's range number, `pull[ch]` 0 none, 1 up, 2 down.
+- Numbers (100 to 9999) and names are not in the manifest. The user gives them when adding the library, or a board gives them in `requires`. Pins that tags use are checked for kind and range.
+- Never work from memory for a chip: use the data sheet's register map and say which values came from it, or say the driver is unverified.
+
+## 5. When there is no existing library
+Say which mode you picked and why. **Preamble mode** (about 40 lines, no hardware driver): the code goes in `preamble`, leave `include` and `deps` empty unless you need core headers. **Library mode** (stateful, longer, any chip driver, reuse): you write a real Arduino library and a thin manifest wrapping it. The files go INSIDE the manifest in a `files` block:
+```
+"include": ["TankLevel.h"], "deps": [], "type": "TankLevel",
+"files": { "TankLevel/library.json": "{\n \"name\": \"TankLevel\",\n \"version\": \"0.1.0\",\n \"frameworks\": \"arduino\",\n \"platforms\": \"espressif32\"\n}\n",
+           "TankLevel/src/TankLevel.h": "#pragma once\n...", "TankLevel/src/TankLevel.cpp": "#include \"TankLevel.h\"\n..." }
+```
+- Every path starts with the folder: `LibName/library.json`, `LibName/src/LibName.h`. Forward slashes, 4 levels at most, 120 characters. The folder name is CamelCase, starts with a letter, letters, digits, underscore (32), not a registry library name (not DHT or Adafruit_x), not `src`, `include`, `lib`.
+- Every folder has its own `library.json` as above. Only `.h .hpp .hh .c .cc .cpp .json .md .txt`; at most 24 files, 4 folders, 128 KB a file, 512 KB in all. `deps` is `[]`.
+- Contents are JSON strings (`\n`, escaped quotes). Real, complete code, never a placeholder. Also give each file as an ordinary code block after the manifest and say the manifest is the copy that counts.
+- Never tell the user a path: the app shows the real folder on the Libraries page. A folder espLadder did not create is not overwritten without asking.
+- Code you write: the constructor only stores values; hardware work goes in `begin()` which `init` calls. Never block; timing is a small state machine on `millis()`. Numbers only across the ladder boundary. No Serial.print, String or heap in the scan path.
 
 ## Checks before you answer
-Run through this list. If you can run node, validate by loading the app's `checkManifest` from `editor/js/libs.js` when the repo is available; otherwise check by hand:
-- Valid JSON, no comments (the format block above uses comments only for explanation).
-- id and name present, functions non empty, function ids and names unique, names match `^[A-Z][A-Z0-9_]{1,23}$`.
-- Every function has a label and exactly one of expr or code; expr needs ret; ret is float, int, bool or null.
-- `off`, when present, is non empty C++ code that does not use the function's arguments, and is only on one of the first 32 functions.
-- Argument types are int, float, bool or string, names are valid C++ identifiers, choices defaults are real choices.
-- `{obj}` only used with `new` and `type`, always with `.`, never `->`.
-- Every identifier used in code exists in the library (check the header), and the header file name in `include` is correct.
-- `deps` uses the exact PlatformIO registry name, or a git URL if it is not in the registry.
-- With a `files` block: every path is `Folder/...`, every folder has its `library.json`, the extensions are allowed, nothing is a placeholder, and `deps` is empty.
-- State plainly what you could not verify (not compiled, not tested on hardware). Never claim it was run on a board.
-
-## When there is no existing library (write it from scratch)
-
-Use this when the user describes what they want ("a debounced counter", "a moving average", "a simple PID", "a driver for chip X") and there is no Arduino library to read. You write the C++ yourself. Everything above still applies: same JSON, same naming and label rules, same checks. First pick a mode, and tell the user which one you picked and why.
-
-Preamble mode: about 40 lines of C++ or fewer, no hardware driver (a filter, a counter, a scaler). The code goes in the manifest `preamble` and nothing else is needed. Leave `include` and `deps` empty unless you need core headers (Arduino.h, Wire.h, math.h).
-
-Library mode: stateful code, anything longer than that, any chip driver, or anything the user may reuse outside espLadder. You write a real Arduino library, then a thin manifest that wraps its public methods exactly like the DHT example. The library files go INSIDE the manifest, in a `files` block, so the user still pastes one thing and copies nothing.
-
-### The files block (library mode)
-```
-{ "id": "lvl", "name": "Tank level", "include": ["TankLevel.h"], "deps": [], "type": "TankLevel",
-  "files": {
-    "TankLevel/library.json": "{\n \"name\": \"TankLevel\",\n \"version\": \"0.1.0\",\n \"frameworks\": \"arduino\",\n \"platforms\": \"espressif32\"\n}\n",
-    "TankLevel/src/TankLevel.h": "#pragma once\n#include <Arduino.h>\nclass TankLevel { ... };\n",
-    "TankLevel/src/TankLevel.cpp": "#include \"TankLevel.h\"\n..."
-  },
-  "settings": [ ... ], "new": "new TankLevel(pin)", "init": "{obj}.begin();", "functions": [ ... ] }
-```
-espLadder writes these into the firmware project's `lib` folder. Never tell the user a path: that folder is in a different place on every machine (the installed app keeps the firmware project in the user's data folder on Windows, macOS and Linux), and the app shows the real one on the Libraries page with an Open folder button.
-
-Rules the app enforces, so get them right or the paste is refused:
-- Every path starts with the library folder name, then the file: `LibName/library.json`, `LibName/src/LibName.h`. Forward slashes only, at most 4 levels deep, 120 characters per path.
-- Folder name: starts with a letter, then letters, digits and underscores (32 characters at most). CamelCase, unique, and not the name of a registry library (do not call it DHT or Adafruit_anything) or of one already in the user's firmware lib folder. Not `src`, `include` or `lib`.
-- Every folder needs its own `LibName/library.json`: `{ "name": "LibName", "version": "0.1.0", "frameworks": "arduino", "platforms": "espressif32" }`
-- Only `.h .hpp .hh .c .cc .cpp .json .md .txt`. At most 24 files, 4 folders, 128 KB per file and 512 KB in all.
-- The contents are JSON strings, so newlines are `\n` and quotes are escaped. Write real, complete code, never a placeholder or an ellipsis: whatever you put there is what gets compiled.
-- Manifest: `include` is `["LibName.h"]`, `deps` is `[]` (the library is local, it is not a registry package), `type` is the class, `new` builds it with the settings, `init` calls `{obj}.begin();`.
-
-Also give the files as ordinary fenced code blocks after the manifest, one per file with its path on the line above, so the user can read them without digging through JSON. Say that the manifest is the copy that counts.
-
-### What the user sees
-Paste the manifest, and the app lists the files, says which folder it is writing them into and asks once. After that they are on disk and every build uses them. If a folder of that name is already there and espLadder did not create it, the app refuses and asks before overwriting, so pick a name that is unlikely to clash. Changing the library later means pasting the updated manifest: files that are no longer in it are removed, and a hand edit made in the folder is overwritten.
-
-Git is still an option for someone who prefers it: push the folder to a GitHub repo (contents at the repo root, so library.json is at the top), put the repo URL in `deps` and leave `files` out. Offer it only if the user asks, the files block is simpler.
-
-### Rules for code you write (both modes)
-- The constructor only stores values. All hardware work (pinMode, Wire.begin, sensor setup) goes in a `begin()` method that `init` calls, because the object is created before the board is set up.
-- Never block. A function runs every scan while its rung is true. No delay(), no loops that wait. Anything with timing (debounce, sensor conversion time, retry) is a small state machine: remember `millis()` of the last step, check elapsed time on each call, return the last good value in between.
-- Methods the ladder calls take and return numbers only (float, int32 or bool). Convert states and errors to numbers and name the sentinel in the label.
-- Keep it small and plain. No Serial.print in methods the ladder calls, no String or heap allocation in the scan path, no large tables. Prefer 2 to 6 instructions.
-- For hardware drivers (I2C, SPI, custom protocols) never work from memory. Ask for the datasheet, register map or a working Arduino sketch, and say which values came from it. With none, say the driver is unverified.
-
-### Say plainly
-The C++ is not compiled until the user builds the firmware (build and upload), so a typo shows up as a build error there. Offer to fix it if they paste the error: you change the manifest and they paste it again, they never edit the files on disk. Never claim it was compiled or tested on a board. In the notes list the instructions, the settings to set, any limits (blocking avoided, sentinels used, rough flash cost), the library folder name the app will create, and anything unverified.
-
-## Worked example (DHT)
-The DHT function `readTemperature(bool S, bool force)` takes S = true for Fahrenheit. Expose it as two instructions (DHT_TEMP_C using `{obj}.readTemperature(false)`, DHT_TEMP_F using `{obj}.readTemperature(true)`) and DHT_HUMIDITY using `{obj}.readHumidity()`, ret float, setting `pin` and sensor model, `init` `{obj}.begin();`, include `DHT.h`, dep `adafruit/DHT sensor library`. Note that NaN means a failed read.
+If the repo is available, load `checkManifest` from `editor/js/libs.js`. Otherwise by hand:
+- Valid JSON without comments. id, name present; a functions library has functions, a pins library has `pins`. Function ids and names unique, names match `^[A-Z][A-Z0-9_]{1,23}$`, each has a label and one of expr or code (expr needs ret).
+- `off` is non empty, uses no arguments, and is on one of the first 32 functions.
+- `{obj}` only with `new` and `type`, with `.`. Every identifier exists in the header, `include` is right, `deps` is the exact registry name.
+- A pins library: every group has `count` and `kinds`; analog groups have `ranges`; `sharedFreq` has a `freq` role setting; roles are on `pin` settings (`address` and `freq` on `int`).
+- With `files`: paths, `library.json`, extensions as in section 5.
+- Say plainly what you could not verify (not compiled, not tried on hardware). Never claim it ran on a board. A typo shows as a build error at Download; offer to fix it if they paste the error.
 
 ## After the manifest
-Tell the user: Library Manager > Paste a manifest... > OK, set the instance settings (pin and so on) on the library page, then build and upload once. With a `files` block the app asks first and writes the files itself, nothing is copied by hand. After that the instructions appear in the Library menu and later downloads need no reflash.
+Tell the user: Add library > Add your own > Paste a library definition... > OK, set the pins and settings in the form that opens, then Download, which builds the library into the firmware once (later downloads need no reflash). For a pins library they also number the pins there, or a board definition does it.

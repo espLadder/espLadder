@@ -12,6 +12,7 @@ import { checkBoard, boardHeader, boardIni } from '../editor/js/boardcheck.js';
 import { checkLibFiles, planLibFiles, folderList, topFolder, MARKER } from '../editor/js/libfiles.js';
 import { listRegistry, fetchEntry, RegistryError } from './registry.mjs';
 import { saveLibrary, readLibrary, listLibraries } from './libstore.mjs';
+import { createBgBuilder } from './bgbuild.mjs';
 import { checkForUpdate, downloadFile, cleanOldDownloads, installKind, appVersion, readSettings, writeSettings, canApply, checkSource, RUN_LINE, DEFAULT_URL } from './update.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,15 +42,14 @@ const registryState = () => {
 };
 let registryMem = 0;
 
-const boards = () => JSON.parse(fs.readFileSync(path.join(EDITOR, 'boards.json'), 'utf8')).boards;
-// built in envs plus the one written from a pasted board definition (the section between BOARD-BEGIN and BOARD-END)
+// There are no built in boards: the only env is the one written from the picked board's definition (between BOARD-BEGIN and BOARD-END)
 const allowedEnvs = () => {
-  const s = new Set(boards().map((b) => b.pioEnv));
+  const s = new Set();
   try { for (const m of fs.readFileSync(path.join(FIRMWARE, 'platformio.ini'), 'utf8').matchAll(/^\[env:([A-Za-z0-9_]+)\]/gm)) s.add(m[1]); } catch { /* no ini */ }
   return s;
 };
 function applyBoard(def) {
-  const r = checkBoard(def, boards());
+  const r = checkBoard(def);
   if (r.errors.length) throw new Error(r.errors.join('; '));
   fs.writeFileSync(path.join(FIRMWARE, 'include', 'board_custom.h'), boardHeader(r.board));
   const ini = path.join(FIRMWARE, 'platformio.ini');
@@ -73,6 +73,8 @@ function findPio() {
 }
 let pio = findPio();
 let busy = false;
+// Background builds (helper/bgbuild.mjs). A foreground build or upload stops one first.
+const bg = createBgBuilder({ spawnFn: spawn, pioCmd: () => pio.cmd, cwd: () => FIRMWARE });
 let updating = false;
 
 const hostOk = (req) => {
@@ -104,8 +106,9 @@ async function boardEditorBundle() {
 }
 const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 
-function runPio(res, args) {
+async function runPio(res, args) {
   if (!pio) return json(res, 503, { error: 'PlatformIO not found. Install the PlatformIO extension in VS Code, or run pip install platformio.' });
+  if (!busy) await bg.stop();
   if (busy) return json(res, 409, { error: 'A build is already running' });
   busy = true;
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -292,8 +295,9 @@ const SAFE_PATH = /^[A-Za-z0-9_.\-]+(\/[A-Za-z0-9_.\-]+)*$/;
 
 // Builds firmware with a program embedded, streams the build log, keeps firmware.bin for download.
 const EXPORT_DIR = path.join(os.tmpdir(), 'espLadder-export');
-function exportBin(res, env, files) {
+async function exportBin(res, env, files) {
   if (!pio) return json(res, 503, { error: 'PlatformIO not found. Install the PlatformIO extension in VS Code, or run pip install platformio.' });
+  if (!busy) await bg.stop();
   if (busy) return json(res, 409, { error: 'A build is already running' });
   const keep = new Map();
   try {
@@ -335,12 +339,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && !originOk(req)) return json(res, 403, { error: 'bad origin' });
     if (url.pathname === '/api/env') {
       if (!pio) pio = findPio();
-      return json(res, 200, { helper: true, ver: 13, serial: true, libstore: true, pio: pio ? pio.version : null, firmware: FIRMWARE, libdir: LIBDIR, kind: KIND, version: VERSION });
+      return json(res, 200, { helper: true, ver: 14, bgbuild: true, serial: true, libstore: true, pio: pio ? pio.version : null, firmware: FIRMWARE, libdir: LIBDIR, kind: KIND, version: VERSION });
     }
     // ---------- shared registry (helper/registry.mjs): read only, everything returned has been signature and hash checked ----------
     if (url.pathname === '/api/registry/list' || url.pathname === '/api/registry/entry') {
       try {
-        const o = { state: registryState(), builtinBoards: boards() };
+        const o = { state: registryState() };
         if (url.pathname === '/api/registry/list') return json(res, 200, await listRegistry(o));
         const r = await fetchEntry(url.searchParams.get('kind'), url.searchParams.get('id'), o);
         return json(res, 200, { entry: r.entry, tier: r.tier, review: r.lint.review, data: r.data });
@@ -464,6 +468,18 @@ const server = http.createServer(async (req, res) => {
       }
       if (op === 'close') { serialClose(s); return json(res, 200, { ok: true }); }
       return json(res, 404, { error: 'not found' });
+    }
+    if (url.pathname === '/api/bgbuild') {
+      const env = url.searchParams.get('env') || '';
+      if (!allowedEnvs().has(env)) return json(res, 400, { error: 'unknown env' });
+      if (req.method === 'POST') {
+        if (!pio) return json(res, 503, { error: 'PlatformIO not found' });
+        if (busy) return json(res, 409, { error: 'A build is already running' });
+        const sig = String(url.searchParams.get('sig') || '').slice(0, 80);
+        return json(res, 200, bg.start(env, sig));
+      }
+      if (req.method === 'DELETE') return json(res, 200, { stopped: await bg.stop() });
+      return json(res, 200, bg.status(env, url.searchParams.get('log') === '1'));
     }
     if ((url.pathname === '/api/build' || url.pathname === '/api/upload') && req.method === 'POST') {
       const env = url.searchParams.get('env') || '';

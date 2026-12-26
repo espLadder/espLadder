@@ -69,7 +69,7 @@ export function checkLibraryJson(folder, text) {
   let j;
   try { j = JSON.parse(text); } catch { return [`${w} is not valid JSON`]; }
   if (!j || typeof j !== 'object' || Array.isArray(j)) return [`${w} must be a JSON object`];
-  for (const k of Object.keys(j)) if (!LIBJSON_KEYS.includes(k)) bad.push(`${w}: "${k}" is not allowed (a library.json here only describes the library; "dependencies" go in the manifest's deps, and build scripts are never run)`);
+  for (const k of Object.keys(j)) if (!LIBJSON_KEYS.includes(k)) bad.push(`${w}: "${k}" is not allowed (a library.json here only describes the library; "dependencies" go in the library definition's deps, and build scripts are never run)`);
   if (j.build !== undefined) {
     if (!j.build || typeof j.build !== 'object' || Array.isArray(j.build)) bad.push(`${w}: "build" must be an object`);
     else {

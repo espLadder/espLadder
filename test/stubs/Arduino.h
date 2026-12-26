@@ -25,3 +25,6 @@ static inline void ledcAttachPin(int, int) {}
 static inline void ledcDetachPin(int) {}
 static inline void ledcWrite(int, uint32_t) {}
 static inline void dacWrite(int, uint8_t) {}
+static inline uint32_t ledcChangeFrequency(int, uint32_t, int) { return 0; }
+static inline bool ledcAttach(int, uint32_t, int) { return true; }
+static inline bool ledcDetach(int) { return true; }

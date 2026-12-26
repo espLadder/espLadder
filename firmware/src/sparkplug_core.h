@@ -198,7 +198,7 @@ static inline bool sp_src(void* c, int i, SpMetricOut* m) {
 // value itself when bdSeq is 0 (every varint byte of a nonzero value is nonzero, the length bytes are nonzero). So the client is
 // given a copy with that byte replaced by 0x01 (same length), and the outgoing CONNECT packet is patched back with sp_find_will.
 static inline int sp_build_will(uint8_t* out, size_t cap, uint8_t bd) {
-  SpCtx x = { nullptr, 0, nullptr, nullptr, 0, true, bd, false , nullptr, nullptr, nullptr};
+  SpCtx x = { nullptr, 0, nullptr, nullptr, 0, true, bd, false, nullptr, nullptr, nullptr, false };
   return sp_encode_buf(out, cap, 0, -1, sp_src, &x);
 }
 // Copies w to wc with every zero byte replaced by 0x01. Returns how many bytes were replaced.

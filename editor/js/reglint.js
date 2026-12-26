@@ -79,7 +79,7 @@ const FLAG = [
 
 export function lintManifest(man, { strict = false } = {}) {
   const errors = [], review = [];
-  if (!man || typeof man !== 'object') return { errors: ['not a manifest'], review };
+  if (!man || typeof man !== 'object') return { errors: ['not a library definition'], review };
   const dedupe = (a, s) => { if (!a.includes(s)) a.push(s); };
 
   // what the manifest says it includes, and the headers of its own files
@@ -88,7 +88,7 @@ export function lintManifest(man, { strict = false } = {}) {
   const checkHeader = (name, where, fromList) => {
     if (BLOCKED_HEADER.test(name)) return dedupe(errors, `${where}: #include ${name} is a network, radio, update or flash header, which a ladder library may not use`);
     if (REVIEW_HEADER.test(name)) return dedupe(review, `${where}: includes ${name} (storage or system access)`);
-    if (!fromList && !SYSTEM_OK.has(name) && !own.has(name) && !listed.has(name)) dedupe(errors, `${where}: #include ${name} is not in the manifest's "include" list and is not one of the library's own files`);
+    if (!fromList && !SYSTEM_OK.has(name) && !own.has(name) && !listed.has(name)) dedupe(errors, `${where}: #include ${name} is not in the library definition's "include" list and is not one of the library's own files`);
   };
   for (const h of man.include || []) {
     if (typeof h !== 'string' || !/^[A-Za-z0-9_.\-\/]{1,60}$/.test(h)) dedupe(errors, `include: "${h}" is not a plain header name`);

@@ -7,16 +7,19 @@
 #include <string.h>
 #include <stdio.h>
 #include "ladder_vm.h"
+#include "pinlib.h"
 
 static inline float lf(int32_t v) { float f; memcpy(&f, &v, 4); return f; }
 static inline int32_t fi(float f) { int32_t v; memcpy(&v, &f, 4); return v; }
 static void* g_obj[LVM_MAX_LIB];
-static int g_drv[LVM_MAX_LIB] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static int g_drv[LVM_MAX_LIB] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };  // as many as the library limit
 static bool g_dirty[LVM_MAX_LIB];
+static PinLib* g_pin[LVM_MAX_LIB];        // the instances that supply pins, as PinLib (firmware/src/pinlib.h)
+static PinWiring g_wire[LVM_MAX_LIB];     // where each is wired, from its settings that have a role
 
 int lvm_lib_attach(int lg_inst, const LvmLib* lg_l) {
   if (lg_inst < 0 || lg_inst >= LVM_MAX_LIB) return LVM_E_LIBMISSING;
-  g_dirty[lg_inst] = false;
+  g_dirty[lg_inst] = false; g_pin[lg_inst] = nullptr; g_wire[lg_inst] = PinWiring();
   return LVM_E_LIBMISSING;
 }
 
@@ -27,7 +30,7 @@ void lvm_lib_detach(void) {
         default: break;
       }
     }
-    g_obj[inst] = nullptr; g_drv[inst] = -1; g_dirty[inst] = false;
+    g_obj[inst] = nullptr; g_drv[inst] = -1; g_dirty[inst] = false; g_pin[inst] = nullptr; g_wire[inst] = PinWiring();
   }
 }
 
@@ -38,6 +41,12 @@ void lvm_lib_call(int lg_inst, int lg_fn, const LvmArg* lg_a, int lg_n, int32_t*
     default: return;
   }
   g_dirty[lg_inst] = true;
+}
+
+PinLib* lvm_pinlib(int lg_inst, PinWiring* lg_w) {
+  if (lg_inst < 0 || lg_inst >= LVM_MAX_LIB || !g_pin[lg_inst]) return nullptr;
+  *lg_w = g_wire[lg_inst];
+  return g_pin[lg_inst];
 }
 
 void lvm_lib_post(void) {

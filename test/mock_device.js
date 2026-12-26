@@ -27,12 +27,11 @@ const inputs = () => prog?.inputs.map((i) => i.bit) ?? [];
 
 const trend = new TrendCore();
 const liveForces = () => (forcesOn ? forces : []);
-// Device tags arrive as inputs with pin DEV_BASE + source id. The real board fills every source; this fills only
+// Device tags arrive as inputs with source 2 and the source id as the number. The real board fills every source; this fills only
 // source 13 (library core busy) so the editor has a moving number to show, and leaves the rest at 0 as before.
-const DEV_BASE = 200;
 function devTags() {
   for (const i of prog?.inputs ?? []) {
-    if (i.pin - DEV_BASE === 13) dt[i.bit] = 20 + (Math.floor(Date.now() / 1000) % 40);
+    if (i.source === 2 && i.number === 13) dt[i.bit] = 20 + (Math.floor(Date.now() / 1000) % 40);
   }
 }
 setInterval(() => {

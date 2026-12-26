@@ -1,21 +1,27 @@
 // Ladder bytecode VM. No Arduino dependency so it can be built and tested on a PC.
-// Package format (LDR3) is documented in editor/js/package.js. Semantics mirror editor/js/vm.js.
+// Package format (LDR6) is documented in editor/js/package.js. Semantics mirror editor/js/vm.js.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
 
+// Limits of one program. Every count in the package is a u16, so raising one needs no new package format.
+// editor/js/package.js LIMITS has the same numbers (test/run.js checks they agree).
 #define LVM_DT_SIZE 1024
-#define LVM_MAX_IO 64
-#define LVM_MAX_INIT 256
+#define LVM_MAX_IN 256
+#define LVM_MAX_OUT 256
+#define LVM_MAX_INIT 512
 #define LVM_MAX_PROG 16
 #define LVM_STACK 16
 #define LVM_MAX_CALL 8
-#define LVM_MAX_LIB 8
-#define LVM_LIB_ARGS 8
-#define LVM_DEV_BASE 200  // an input entry with pin >= this is a device tag (value about the board), not a GPIO
-#define LVM_MAX_DEV 16
+#define LVM_MAX_LIB 16
+#define LVM_LIB_ARGS 8     // arguments of a library function call
+#define LVM_LIB_CFG 32     // numbers a library instance gets with the program: its settings and, for a library with pins, its ranges (pinrt_core.h pinRange)
+#define LVM_MAX_DEV 32
+#define LVM_MAX_GPIO 64  // a source 0 entry names a GPIO below this
+#define LVM_MAX_CH 64    // a source 1 entry names a channel below this (pinlib.h PINLIB_MAX_CH)
 #define LVM_MAX_FORCE 64  // forces installed at once (editor/js/force.js MAX_FORCES)
 #define LVM_MAX_RETAIN 256  // retained slots (editor/js/compiler.js MAX_RETAIN)
+#define LVM_MAX_AIO 128  // analog and pulse pins (tag kinds analog in/out, pulse in/out)
 
 enum LvmOp : uint8_t {
   LVM_SOR = 0x01, LVM_EOR = 0x02,
@@ -36,31 +42,50 @@ enum LvmErr {
   LVM_E_SIZE = 5, LVM_E_IO = 6, LVM_E_CODE = 7, LVM_E_MEM = 8,
   LVM_E_LIBMISSING = 9,  // program uses a library that is not in this firmware
   LVM_E_LIBHASH = 10,    // the library in this firmware differs from the editor's (build and flash again)
+  LVM_E_OLD = 11,        // an LDR3, LDR4 or LDR5 package: "This program is from an older espLadder. Download it again."
 };
 
 // A force holds one data table slot at a value whatever the program does. Forces are not part of a package:
 // they are sent on their own (POST /api/force) and kept by the runtime.
 struct LvmForce { uint16_t slot; int32_t value; };
 
-struct LvmInput { uint16_t slot; uint8_t pin; uint8_t mode; uint8_t invert; };
-struct LvmOutput { uint16_t slot; uint8_t pin; uint8_t invert; };
-struct LvmDev { uint16_t slot; uint8_t src; };
+// What a pin entry points at is its source, never the size of its number:
+//   LVM_SRC_BOARD  a GPIO of the board itself, number is the GPIO
+//   LVM_SRC_LIB    a pin a library supplies: index is the library instance, number is the channel
+//   LVM_SRC_DEV    a device value about the board (inputs only, kept in LvmProgram::dev): number is the source id
+// range picks one of a library pin's ranges (analog). flags of an input: bit 0 (LVM_IN_RETAIN) the tag has Retain, so a lost library chip
+// leaves it at its last value instead of off.
+#define LVM_IN_RETAIN 1
+#define LVM_AIO_RETAIN 32   // the same for an analog or pulse input entry (flags bit 5)
+// A device value above the fixed ones: DEV_LIB_BASE + library number is "<library> answering" (1 when its chip does, editor/js/model.js).
+#define DEV_LIB_BASE 64
+enum LvmSource : uint8_t { LVM_SRC_BOARD = 0, LVM_SRC_LIB = 1, LVM_SRC_DEV = 2 };
+struct LvmInput { uint16_t slot; uint8_t source; uint8_t index; uint16_t number; uint8_t mode; uint8_t invert; uint8_t range; uint8_t flags; };
+struct LvmOutput { uint16_t slot; uint8_t source; uint8_t index; uint16_t number; uint8_t mode; uint8_t invert; uint8_t range; uint8_t flags; };
+struct LvmDev { uint16_t slot; uint16_t src; };
+// An analog or pulse pin. kind: LVM_AIO_*. Slots used: analog in/out 1, pulse in 3 (count, FREQ as float, WIDTH us),
+// pulse out 2 (duty 0..100, FREQ Hz). flags: bits 0-1 pull (0 none, 1 up, 2 down), bits 2-3 edge (0 rising, 1 falling,
+// 2 both), bit 4 invert. param: pulse in noise filter (us), pulse out start frequency (Hz).
+enum LvmAioKind : uint8_t { LVM_AIO_AIN = 1, LVM_AIO_AOUT = 2, LVM_AIO_PIN = 3, LVM_AIO_POUT = 4 };
+struct LvmAio { uint16_t slot; uint8_t source; uint8_t index; uint16_t number; uint8_t kind; uint8_t flags; uint8_t range; uint8_t pad; uint32_t param; };
 struct LvmInit { uint16_t slot; int32_t value; };
-struct LvmLib { char name[24]; uint32_t hash; uint8_t nArgs; int32_t args[LVM_LIB_ARGS]; };
+struct LvmLib { char name[24]; uint32_t hash; uint8_t nArgs; int32_t args[LVM_LIB_CFG]; };
 struct LvmArg { int32_t i; const char* s; };
 struct LvmRoutine { uint8_t mode; uint32_t intervalMs; uint16_t off; uint16_t len; };
 
 struct LvmProgram {
   uint16_t scanMs;
   uint16_t nSlots;
-  uint8_t nIn, nOut, nProg, nDev;
+  uint16_t nIn, nOut, nProg, nDev;
   uint16_t nInit;
-  LvmInput in[LVM_MAX_IO];
-  LvmOutput out[LVM_MAX_IO];
+  LvmInput in[LVM_MAX_IN];
+  LvmOutput out[LVM_MAX_OUT];
   LvmDev dev[LVM_MAX_DEV];
+  uint16_t nAio;
+  LvmAio aio[LVM_MAX_AIO];
   LvmInit init[LVM_MAX_INIT];
   LvmRoutine prog[LVM_MAX_PROG];
-  uint8_t nLib;
+  uint16_t nLib;
   LvmLib lib[LVM_MAX_LIB];
   uint16_t strLen;
   const uint8_t* strings;  // points into the owned buffer below
@@ -85,7 +110,8 @@ struct LvmRuntime {
 void lvm_set_clock(uint32_t (*fn)(void));
 
 uint32_t lvm_crc32(const uint8_t* data, size_t len);
-// Parses and statically verifies a package. Returns LVM_OK or an LvmErr.
+// Parses and statically verifies a package into *p. LvmProgram is large (about 12 KB): never put one on a task's stack.
+// Returns LVM_OK or an LvmErr (LVM_E_OLD for LDR3, LDR4 and LDR5: the editor wrote the program for an older espLadder).
 int lvm_parse(const uint8_t* buf, size_t len, LvmProgram* p);
 void lvm_free(LvmProgram* p);
 // Clears the data table, applies initial values and resets the runtime. Call after loading and on restart.

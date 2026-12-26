@@ -1,11 +1,14 @@
 {
- "_note": "Pin lists were written from memory of the board pinouts. Verify against your board's pinout and edit here. caps: io = input or output, i = input only. warn shows in the editor.",
+ "_note": "Test data only. espLadder has no built in boards; these are the definitions the tests compile against.",
  "boards": [
   {
+   "format": "espladder-board",
    "id": "heltec_wifi_kit_32_v3",
    "name": "Heltec WiFi Kit 32 V3 (ESP32-S3, OLED)",
-   "pioEnv": "heltec_v3",
    "chip": "ESP32-S3",
+   "network": [
+    "wifi"
+   ],
    "led": 35,
    "oled": {
     "sda": 17,
@@ -127,13 +130,32 @@
      "pin": 44,
      "why": "UART0 RX"
     }
-   ]
+   ],
+   "pio": {
+    "board": "esp32-s3-devkitc-1",
+    "flags": [
+     "-DARDUINO_USB_CDC_ON_BOOT=0"
+    ],
+    "extra": [
+     "board_upload.flash_size = 8MB",
+     "board_build.partitions = default_8MB.csv"
+    ]
+   },
+   "battery": {
+    "pin": 1,
+    "ratio": 4.9,
+    "enable": 37,
+    "enableLevel": 0
+   }
   },
   {
+   "format": "espladder-board",
    "id": "heltec_wifi_kit_32_v2",
    "name": "Heltec WiFi Kit 32 V2 (ESP32, OLED)",
-   "pioEnv": "heltec_v2",
    "chip": "ESP32",
+   "network": [
+    "wifi"
+   ],
    "led": 25,
    "oled": {
     "sda": 4,
@@ -265,17 +287,20 @@
      "pin": 37,
      "why": "Battery sense"
     }
-   ]
+   ],
+   "pio": {
+    "board": "esp32dev"
+   }
   },
   {
+   "format": "espladder-board",
    "id": "esp32_devkit_v1",
    "name": "ESP32 DevKit V1 (ESP32, 30 pin)",
-   "pioEnv": "esp32_devkit",
    "chip": "ESP32",
+   "network": [
+    "wifi"
+   ],
    "led": 2,
-   "startPin": 0,
-   "stopPin": 4,
-   "oled": null,
    "pins": [
     {
      "pin": 0,
@@ -416,17 +441,20 @@
      "pin": 11,
      "why": "Flash"
     }
-   ]
+   ],
+   "pio": {
+    "board": "esp32dev"
+   }
   },
   {
+   "format": "espladder-board",
    "id": "esp32_s3_devkitc_1",
    "name": "ESP32-S3 DevKitC-1 (ESP32-S3)",
-   "pioEnv": "esp32_s3_devkitc",
    "chip": "ESP32-S3",
+   "network": [
+    "wifi"
+   ],
    "led": 2,
-   "startPin": 0,
-   "stopPin": 4,
-   "oled": null,
    "pins": [
     {
      "pin": 0,
@@ -615,17 +643,23 @@
      "pin": 44,
      "why": "UART0 RX"
     }
-   ]
+   ],
+   "pio": {
+    "board": "esp32-s3-devkitc-1",
+    "flags": [
+     "-DARDUINO_USB_CDC_ON_BOOT=0"
+    ]
+   }
   },
   {
+   "format": "espladder-board",
    "id": "esp32_c3_devkitm_1",
    "name": "ESP32-C3 DevKitM-1 (ESP32-C3)",
-   "pioEnv": "esp32_c3_devkitm",
    "chip": "ESP32-C3",
+   "network": [
+    "wifi"
+   ],
    "led": 3,
-   "startPin": 9,
-   "stopPin": 4,
-   "oled": null,
    "pins": [
     {
      "pin": 0,
@@ -720,17 +754,23 @@
      "pin": 21,
      "why": "UART0 TX"
     }
-   ]
+   ],
+   "pio": {
+    "board": "esp32-c3-devkitm-1",
+    "flags": [
+     "-DARDUINO_USB_CDC_ON_BOOT=0"
+    ]
+   }
   },
   {
+   "format": "espladder-board",
    "id": "wemos_d1_mini32",
    "name": "Wemos D1 Mini32 (ESP32)",
-   "pioEnv": "d1_mini32",
    "chip": "ESP32",
+   "network": [
+    "wifi"
+   ],
    "led": 2,
-   "startPin": 0,
-   "stopPin": 4,
-   "oled": null,
    "pins": [
     {
      "pin": 0,
@@ -871,7 +911,10 @@
      "pin": 11,
      "why": "Flash"
     }
-   ]
+   ],
+   "pio": {
+    "board": "wemos_d1_mini32"
+   }
   }
  ]
 }
