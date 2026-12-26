@@ -2936,5 +2936,35 @@ if (gpp.status === 0) {
   }
 }
 
+// ---- a library for the RGB light (board pins and light ticket, part 3) ----
+{
+  const { checkManifest } = await import('../editor/js/libs.js');
+  const rgb = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/rgbled.json'), 'utf8'));
+  ok(checkManifest(rgb).length === 0, 'the RGB light library passes checkManifest: ' + checkManifest(rgb).join('; '));
+  ok(rgb.pins.length === 1 && rgb.pins[0].count === 3 && rgb.pins[0].kinds.join() === 'output,pulseOut', 'it supplies 3 pins, each on or off or 0 to 100');
+  ok(rgb.settings.map((x) => x.name + ':' + x.type + ':' + (x.role || '')).join() === 'pin:pin:,swap:bool:,bright:int:' && rgb.settings[2].default === 20 && rgb.settings[1].default === 0, 'its settings are the data pin with no role, the swap (off) and the brightness (20)');
+  const mainSrc = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(/struct NoBus : PinBus/.test(mainSrc) && /return &noBus/.test(mainSrc), 'a library with no wire roles gets a bus that does nothing');
+  if (gpp.status === 0) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rgbled-'));
+    fs.writeFileSync(path.join(d, 'rgbled_pins.h'), rgb.include.map((h) => `#include "${h}"`).join('\n') + '\n' + rgb.preamble + '\n');
+    const exe = path.join(d, 'rgbled_host');
+    const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'rgbled_host.cpp')], { encoding: 'utf8' });
+    ok(b.status === 0 && !b.stderr, 'the RGB light library compiles without warnings: ' + b.stderr.slice(0, 600));
+    if (b.status === 0) {
+      const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+      const part = (h) => out.split('-- ' + h + '\n')[1].split('\n--')[0].trim().split('\n');
+      // off at start (written before it is enabled), the colour, nothing when unchanged, a refresh after a second, off at stop
+      ok(part('off at start, then all on at the default brightness').join('|') === 'rgb 38 0 0 0|rgb 38 51 51 51|rgb 38 51 51 51|rgb 38 0 0 0', 'off at start, 20% brightness is 51, refreshed after a second and not before, off at stop: ' + part('off at start, then all on at the default brightness').join('|'));
+      ok(part('full brightness, red on, green half, blue off').join('|') === 'rgb 38 0 0 0|rgb 38 255 127 0|rgb 38 255 127 0|rgb 38 0 0 0', 'on is full, 50 is half');
+      ok(part('swap red and green')[1] === 'rgb 38 0 255 0', 'swap puts red on the green place: ' + part('swap red and green')[1]);
+      ok(part('brightness 0 is held to 1')[1] === 'rgb 38 2 2 2' && part('brightness 500 is held to 100')[1] === 'rgb 38 255 255 255', 'brightness is held to 1 to 100');
+      ok(part('a pulse out over 100 is held to 100')[1] === 'rgb 38 0 255 0', 'a pulse out is held to 0 to 100');
+      ok(!/rgb -1/.test(out) && /-- a pin that is not set writes nothing\n-- /.test(out), 'a pin that is not set writes nothing');
+      ok(part('a channel no tag uses is 0').join('|').endsWith('rgb 9 0 255 0'), 'a channel no tag uses is 0: ' + part('a channel no tag uses is 0').join('|'));
+    }
+  }
+}
+
 console.log(`${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

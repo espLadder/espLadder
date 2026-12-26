@@ -165,8 +165,14 @@ struct WireBus : PinBus {
   }
 };
 static WireBus wireBus[2];
+struct NoBus : PinBus {   // for a library with no wires (the RGB light): every transfer does nothing and fails, the library does not use it
+  bool write(uint8_t, const uint8_t*, uint8_t) override { return false; }
+  bool read(uint8_t, int, uint8_t*, uint8_t) override { return false; }
+};
+static NoBus noBus;
 static PinBus* busFor(const PinWiring& w) {  // the bus a library is wired to: the same two wires are one bus, started when first asked for
-  if (w.sda < 0 || w.scl < 0) return nullptr;
+  if (w.sda < 0 && w.scl < 0 && w.sck < 0 && w.miso < 0 && w.mosi < 0 && w.cs < 0) return &noBus;   // no wire roles at all: nothing to start
+  if (w.sda < 0 || w.scl < 0) return nullptr;   // SPI has no bus yet
   for (int i = 0; i < PIN_BUSES; i++) if (wireBus[i].sda == w.sda && wireBus[i].scl == w.scl) { wireBus[i].used = true; return &wireBus[i]; }
   for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used) {   // a free bus: start it on these wires
     WireBus& b = wireBus[i];
