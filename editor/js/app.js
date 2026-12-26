@@ -12,7 +12,7 @@ import { checkBoard, boardSource, pinLabel, hasWifi } from './boardcheck.js';
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
-import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun, libApply, libPreview, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave, bgBuildStart, bgBuildStatus } from './helper.js';
+import { helperEditorBundle, helperStream, helperEnv, helperDiscover, helperPorts, helperRun as helperRunRaw, libApply, libPreview, libReveal, boardApply, setBeforeBuild, exportBin, exportBinFile, libStoreList, libStoreEntry, libStoreSave, bgBuildStart, bgBuildStatus } from './helper.js';
 import { embedHeader } from './exportcpp.js';
 import { NET_MODES, checkNet, netText, addrText, wifiText } from './netcfg.js';
 import { SKILLS } from './skilltext.js';
@@ -26,12 +26,18 @@ import { HELP, GO_LABEL, helpFor, helpById } from './help.js';
 import { START } from './start.js';
 import { buildMqttMap, MQTT_MODES, mqttTopicOf, strayBraces, mqttConnStatus } from './mqtt.js';
 import { initTouch, initDrawer, touchLifted } from './touch.js';
-import { sendWifiOverUsb, WIFI_USB_FW } from './usbwifi.js';
-import { sendProgramOverUsb, pickUsbPort, usbProgSupported } from './usbprog.js';
-import { usbInfo, usbSetRun, USB_INFO_FW } from './usbinfo.js';
-import { readProjectOverUsb, PROJ_USB_FW } from './usbproj.js';
+import { sendWifiOverUsb as sendWifiOverUsbRaw, WIFI_USB_FW } from './usbwifi.js';
+import { sendProgramOverUsb as sendProgramOverUsbRaw, pickUsbPort, usbProgSupported } from './usbprog.js';
+import { usbInfo as usbInfoRaw, usbSetRun as usbSetRunRaw, USB_INFO_FW } from './usbinfo.js';
+import { readProjectOverUsb as readProjectOverUsbRaw, PROJ_USB_FW } from './usbproj.js';
+import * as usblink from './usblink.js';
 import { spCheck, spText, spSummary, spStatus, SP_DEF_NTP } from './sparkplug.js';
 import { parseForceInput, forcesOnTag, clearTagForces, forceList, forceSlots, forceText, forceOf, setForce, clearForce, clearAllForces, forcedRefs, forces as forceArr, forcesOn, checkForce, canForce, normForce, forceText1, forceSummary, toggleTarget, MAX_FORCES, FORCE_FW, SET_FW } from './force.js';
+// While Online the USB port is held by usblink.js. What opens the port itself (the older USB lines, a firmware upload) waits
+// for it to let go, and the port is given back afterwards.
+const usbExcl = (f) => async (...a) => { const back = await usblink.pause(); try { return await f(...a); } finally { back(); } };
+const sendWifiOverUsb = usbExcl(sendWifiOverUsbRaw), sendProgramOverUsb = usbExcl(sendProgramOverUsbRaw), usbInfo = usbExcl(usbInfoRaw), usbSetRun = usbExcl(usbSetRunRaw), readProjectOverUsb = usbExcl(readProjectOverUsbRaw);
+const helperRun = (action, ...a) => (action === 'upload' ? usbExcl(helperRunRaw)(action, ...a).finally(() => usbNew.clear()) : helperRunRaw(action, ...a));
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -840,7 +846,7 @@ async function toggleBit(el) {
   if (r.error) { toast(r.error); return; }
   if (mode === 'sim') { dt[r.slot] = r.value; refreshRungs(); if (tab === 'tags') refreshValues(); return; }
   try {
-    const res = await dev.setValue(project.deviceHost, r.slot, r.value);
+    const res = await dev.setValue(curHost(), r.slot, r.value);
     if (res && res.ok === false) throw new Error(res.err || 'rejected');
     dt[r.slot] = r.value;
     refreshRungs();
@@ -1371,12 +1377,12 @@ function setForcesOn(on) {
 async function removeAllForces() {
   const n = forceArr(project).length;
   if (!n) return;
-  if (!(await askConfirm('Remove all forces', `Remove ${n === 1 ? 'the 1 force' : `all ${n} forces`}?${mode === 'live' ? ` They are taken off ${project.deviceHost} at once.` : ''}`, 'Remove', true))) return;
+  if (!(await askConfirm('Remove all forces', `Remove ${n === 1 ? 'the 1 force' : `all ${n} forces`}?${mode === 'live' ? ` They are taken off ${hostName()} at once.` : ''}`, 'Remove', true))) return;
   snap(); clearAllForces(project); forceChanged('All forces removed');
 }
 // The master switch lets go of (or takes hold of) every force at once, which on a running board moves real outputs.
 async function toggleForces(on) {
-  if (mode === 'live' && forceArr(project).length && !(await askConfirm(on ? 'Switch forces on' : 'Switch forces off', `Switching ${forceArr(project).length === 1 ? 'the 1 force' : `all ${forceArr(project).length} forces`} ${on ? 'on' : 'off'} changes what ${project.deviceHost} is doing, at once.`, on ? 'Switch on' : 'Switch off', true))) { renderAll(); return; }
+  if (mode === 'live' && forceArr(project).length && !(await askConfirm(on ? 'Switch forces on' : 'Switch forces off', `Switching ${forceArr(project).length === 1 ? 'the 1 force' : `all ${forceArr(project).length} forces`} ${on ? 'on' : 'off'} changes what ${hostName()} is doing, at once.`, on ? 'Switch on' : 'Switch off', true))) { renderAll(); return; }
   setForcesOn(on);
 }
 
@@ -1618,7 +1624,7 @@ let deviceForceText = null, deviceForceErr = '';
 async function readDeviceForces() {
   deviceForceText = null; deviceForceErr = '';
   try {
-    deviceForceText = (await dev.getForces(project.deviceHost)).trim();
+    deviceForceText = (await dev.getForces(curHost())).trim();
     deviceForces = deviceForceText + '\n';
     if (deviceForceText !== forceText(project).trim()) {
       const n = deviceForceCount(deviceForceText);
@@ -1633,13 +1639,13 @@ async function readDeviceForces() {
 async function sendForces(quiet) {
   const text = forceText(project);
   try {
-    const r = await dev.setForces(project.deviceHost, text);
+    const r = await dev.setForces(curHost(), text);
     if (r && r.ok === false) throw new Error(r.err || 'rejected');
     deviceForces = text;
     return true;
   } catch (err) {
     deviceForces = null;
-    if (!quiet) fail(`Could not send the forces to ${project.deviceHost}: ${err.message}`);
+    if (!quiet) fail(`Could not send the forces to ${hostName()}: ${err.message}`);
     else if (!forceFwWarned && forceArr(project).length) {
       forceFwWarned = true;
       cons('warn', `The board did not take the force list. Forces need firmware ${FORCE_FW} or newer; update it in Controller Properties, Firmware.`);
@@ -2551,13 +2557,34 @@ function downloadRoute() {
   if (!portChosen && project.deviceHost && boardNet()) return 'wifi:' + project.deviceHost;
   return r;
 }
+// What is picked beside Download is where everything goes, in every mode, and the app never switches to the other way by itself.
+// curHost() is "usb:<port>" (port '' is the only board) or the WiFi address; device.js sends to either. project.deviceHost
+// stays the WiFi address and is never set to a usb: value.
+const usbRoute = () => { const r = downloadRoute(); return r.startsWith('wifi:') || r.startsWith('aota:') ? null : r; };
+const onUsb = () => usbRoute() !== null;
+const curHost = () => { const r = usbRoute(); return r === null ? project.deviceHost : 'usb:' + r; };
+const hostName = () => (onUsb() ? 'the board on USB' : project.deviceHost);
+const noAnswer = () => (onUsb() ? 'The board on USB is not answering. Check the cable and the power.' : `Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`);
+// Does the board on this USB host answer web requests (firmware 0.6.0 and newer, its info line says usbhttp)? Asked with the older
+// line, which every espLadder firmware from 0.3.0 answers. Remembered until firmware is uploaded.
+const usbNew = new Map();
+async function usbHasHttp(host = curHost()) {
+  if (!dev.isUsb(host)) return false;
+  if (usbNew.has(host)) return usbNew.get(host);
+  helper = helper || await helperEnv();
+  let port; try { port = await pickUsbPort(helper, host.slice(4)); } catch { return false; }
+  if (!port) return false;
+  const r = await usbInfo(port, 4000);
+  if (r.ok) usbNew.set(host, !!r.info.usbhttp);
+  return !!(r.ok && r.info.usbhttp);
+}
 // older than this editor expects, or too old to report a name
 const verNum = (v) => String(v || '0').split('.').reduce((a, x) => a * 1000 + (parseInt(x, 10) || 0), 0);
 const fwOutdated = (d) => !d.app || verNum(d.fw) < verNum(EDITOR_FW);
 async function discoverDevices() {
   if (!helper || discovering) return;
   discovering = true; drawPortList();
-  try { wifiDevs = await helperDiscover(project.deviceHost && /^\d+\.\d+\.\d+\.\d+$/.test(project.deviceHost) ? project.deviceHost : ''); } finally { discovering = false; drawPortList(); fillFwPort(); }
+  try { wifiDevs = await helperDiscover(project.deviceHost && !onUsb() && /^\d+\.\d+\.\d+\.\d+$/.test(project.deviceHost) ? project.deviceHost : ''); } finally { discovering = false; drawPortList(); fillFwPort(); }
   // the saved address is a name (like espladder.local) and a board with a known IP was found: use the IP
   if (!isIp(project.deviceHost)) {
     const h = String(project.deviceHost || '').toLowerCase().replace(/\.local$/, '');
@@ -2755,10 +2782,18 @@ async function fwNow(action) {
 }
 
 async function checkDevice() {
-  const host = project.deviceHost;
+  const host = curHost();
   try {
+    if (onUsb() && !(await usbHasHttp(host))) {   // older firmware: only the older USB lines answer
+      const port = await pickUsbPort(helper, host.slice(4)), r = port ? await usbInfo(port, 4000) : { ok: false };
+      if (!r.ok) throw new Error('silent');
+      devInfoText = `The board on USB runs espLadder ${r.info.fw}. Web requests over USB need a newer espLadder (Download offers to update it).`;
+      setDevState(r.info);
+      const el0 = $('#devinfo'); if (el0) el0.textContent = devInfoText;
+      return;
+    }
     const i = await dev.getInfo(host);
-    if (!BOARD && i.ip && !i.ap && /^\d+\.\d+\.\d+\.\d+$/.test(i.ip) && host === project.deviceHost) useIp(i.ip);
+    if (!BOARD && !onUsb() && i.ip && !i.ap && /^\d+\.\d+\.\d+\.\d+$/.test(i.ip) && host === project.deviceHost) useIp(i.ip);
     const r = compileResult && compileResult.ok ? compileResult.bytes : null;
     const same = r ? crc32(r.subarray(0, r.length - 4)) === i.crc : null;
     devInfoText = `Connected to ${i.board} (${i.chip}), firmware ${i.fw}\nAddress ${i.ip}${i.ap ? ' (setup network)' : ''}   MAC ${i.mac}\n${i.hasProgram ? (i.run ? 'RUNNING' : 'STOPPED') + `, scan ${i.scanMs} ms` : 'No program loaded'}\nFree heap ${i.freeHeap} bytes` + (i.maxAlloc ? `, largest block ${i.maxAlloc}, lowest ever ${i.minHeap}` : '') + (i.reset ? `\nUp ${i.uptime} s, last restart: ${i.reset}` : '') +
@@ -2771,10 +2806,10 @@ async function checkDevice() {
       } catch { /* ignore */ }
     }
     live.run = i.run;
-    if (boardRoute() === 'wifi') setDevState(i);
+    if (boardRoute() !== 'aota') setDevState(i);
   } catch {
-    if (boardRoute() === 'wifi') setDevState(null);
-    devInfoText = `Could not reach ${host}. Check power, that this computer is on the same network, or connect it with USB and look in Controller Properties.`;
+    if (boardRoute() !== 'aota') setDevState(null);
+    devInfoText = onUsb() ? 'The board on USB is not answering. Check the cable and the power.' : `Could not reach ${host}. Check power, that this computer is on the same network, or connect it with USB and look in Controller Properties.`;
   }
   const el = $('#devinfo');
   if (el) el.textContent = devInfoText;
@@ -2782,7 +2817,7 @@ async function checkDevice() {
 
 // Put the editor on the board (or take it off): the helper builds the one-file page, the board stores it and serves it at /.
 async function editorAct(kind) {
-  const host = project.deviceHost, say = (m) => { const el = $('#edStatus'); if (el) el.textContent = m; };
+  const host = curHost(), say = (m) => { const el = $('#edStatus'); if (el) el.textContent = m; };
   try {
     const info = await dev.getInfo(host);
     if (verNum(info.fw) < verNum(BOARD_EDITOR_FW)) return say(`This board runs firmware ${info.fw}. Serving the editor needs ${BOARD_EDITOR_FW} or newer, so update the firmware first.`);
@@ -2821,7 +2856,7 @@ function renderRunStop() {
 function setDevState(info) { devState = info ? { known: true, run: !!info.run } : { known: false, run: false }; renderRunStop(); }
 let usbPolling = false;
 async function pollUsbState() {
-  if (usbPolling || BOARD || board().none || boardRoute() !== 'usb') return;
+  if (usbPolling || BOARD || board().none || boardRoute() !== 'usb' || mode === 'live') return;
   helper = helper || await helperEnv();
   if (!usbProgSupported(helper) || !(helper && helper.serial)) return;   // Web Serial only opens from a click
   usbPolling = true;
@@ -2836,12 +2871,12 @@ let wifiPollBusy = false;
 async function pollWifiState() {
   if (wifiPollBusy || document.hidden || board().none || boardRoute() !== 'wifi' || mode === 'live' || busyOn()) return;
   wifiPollBusy = true;
-  try { setDevState(await dev.getInfo(project.deviceHost)); } catch { setDevState(null); } finally { wifiPollBusy = false; }
+  try { setDevState(await dev.getInfo(curHost())); } catch { setDevState(null); } finally { wifiPollBusy = false; }
 }
 async function runStop(on) {
   if (on === undefined) on = !(mode === 'live' && live.ok ? live.run : devState.run);
-  const usb = boardRoute() === 'usb';
-  const where = usb ? `the board on ${topRoute() || 'USB'}` : project.deviceHost;
+  const usb = onUsb();
+  const where = hostName();
   const who = usb ? '' : boardLabel(project.deviceHost);
   // Stop lets go of every output on a machine that may be running, so it asks, and says which board it means.
   if (!on && !(await askConfirm('Stop the program', `Stop the program on ${where}${who ? ` (${who})` : ''}? Its outputs stop being driven.`, 'Stop', true))) return;
@@ -2849,6 +2884,10 @@ async function runStop(on) {
   try {
     if (usb) {
       helper = helper || await helperEnv();
+      if (await usbHasHttp()) {
+        try { await dev.setRun(curHost(), on); setDevState({ run: on }); toast(`${on ? 'Running' : 'Stopped'} on ${where}`); } catch { fail(noAnswer()); }
+        return;
+      }
       let port; try { port = await pickUsbPort(helper, topRoute()); } catch (e) { return fail(e.message); }
       if (!port) return toast('No USB port was picked');
       const r = await usbSetRun(port, on);
@@ -2856,7 +2895,7 @@ async function runStop(on) {
       setDevState({ run: r.run }); toast(`${r.run ? 'Running' : 'Stopped'} on ${where}`);
       return;
     }
-    try { await dev.setRun(project.deviceHost, on); setDevState({ run: on }); toast(`${on ? 'Running' : 'Stopped'} on ${project.deviceHost}`); } catch { fail(`Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`); }
+    try { await dev.setRun(curHost(), on); setDevState({ run: on }); toast(`${on ? 'Running' : 'Stopped'} on ${project.deviceHost}`); } catch { fail(noAnswer()); }
     checkDevice();
   } finally { acting--; }
 }
@@ -2875,7 +2914,7 @@ function explainReset(host) {
       const i = await dev.getInfo(host);
       if (i.uptime !== undefined && i.uptime < 40) fail(`The board restarted while receiving the program. Last restart reason: ${i.reset || 'unknown'}. Free memory ${i.freeHeap} bytes, largest free block ${i.maxAlloc || '?'} bytes. A program this size may not fit; try a smaller one.`);
       else cons('info', `The board is reachable again (up ${i.uptime ?? '?'} s, last restart: ${i.reset || 'unknown'}), so it did not restart during the download.`);
-    } catch { cons('warn', `The board still does not answer at ${host}.`); }
+    } catch { cons('warn', dev.isUsb(host) ? 'The board on USB is still not answering.' : `The board still does not answer at ${host}.`); }
   }, 6000);
 }
 const errText = (err) => err === 9 ? 'The device firmware lacks a library this program uses. Press Download again and accept the offer to build and upload the firmware.'
@@ -2886,25 +2925,26 @@ let deviceMap = null;  // MQTT tag map last sent to the device
 const mapDirty = () => buildMqttMap(project).text !== deviceMap;
 async function sendMqttMap() {
   const m = buildMqttMap(project);
-  try { const r = await dev.setMqttMap(project.deviceHost, m.text); if (r.ok) deviceMap = m.text; } catch { /* older firmware without MQTT */ }
+  try { const r = await dev.setMqttMap(curHost(), m.text); if (r.ok) deviceMap = m.text; } catch { /* older firmware without MQTT */ }
 }
 
 // Sends the compiled program. keep = bumpless. Returns true when the device accepted it.
 async function pushProgram(keep) {
-  const res = await dev.sendProgram(project.deviceHost, compileResult.bytes, keep, project.name);
+  const res = await dev.sendProgram(curHost(), compileResult.bytes, keep, project.name);
   if (!res.ok) { fail(errText(res.err)); return false; }
-  cons('info', `Sent ${compileResult.bytes.length} bytes to ${project.deviceHost}${keep ? ' (kept values)' : ''}`);
+  cons('info', `Sent ${compileResult.bytes.length} bytes to ${hostName()}${keep ? ' (kept values)' : ''}`);
   deviceSig = slotLayout(project); devicePushedCrc = progCrc();
-  rememberProg(project.deviceHost); drawPortList(); fillFwPort();
+  if (!onUsb()) rememberProg(project.deviceHost);
+  drawPortList(); fillFwPort();
   await sendMqttMap();
   await sendForces(true);  // the board keeps forces of its own, so a download re-states the editor's list
-  await storeProject(project.deviceHost, res.crc);
-  warnDevTags(project.deviceHost);
-  warnRetainFw(project.deviceHost);
+  await storeProject(curHost(), res.crc);
+  warnDevTags(curHost());
+  warnRetainFw(curHost());
   return true;
 }
-// The same program, through the USB cable (editor/js/usbprog.js). The cable carries only the program: the MQTT tag map,
-// forces and the project copy kept on the board are WiFi routes, so they are not touched and the Console says so.
+// The same program, through the USB cable with the older USB lines (editor/js/usbprog.js), for a board without firmware 0.6.0.
+// They carry only the program: the MQTT tag map, forces and the project copy are not touched and the Console says so.
 async function pushProgramUsb(port) {
   const bytes = compileResult.bytes;
   const r = await sendProgramOverUsb(port, bytes, project.name, (t) => busyShow(t));
@@ -2917,7 +2957,7 @@ async function pushProgramUsb(port) {
     return false;
   }
   cons('info', `Sent ${bytes.length} bytes over USB (program checksum ${r.crc}).`);
-  cons('info', 'Over USB only the program is sent. The MQTT tag map, forces and the project copy kept on the board need a Download over WiFi, and a copy of the project from an earlier download no longer matches this program.');
+  cons('info', 'This board has an older espLadder, so over USB only the program is sent. Update espLadder on it and Download again to send the MQTT tag map, the forces and the project copy too.');
   deviceSig = null; devicePushedCrc = null;   // the layout the board has is unknown until the editor reads it over WiFi
   toast(`Downloaded ${bytes.length} bytes over USB`);
   setTimeout(pollUsbState, 1500);
@@ -3006,15 +3046,23 @@ function readFromController() {
       if (usb) {
         if (!helper) helper = await helperEnv();
         if (!usbProgSupported(helper)) return say('Reading over USB needs the espLadder helper with PlatformIO installed (or Chrome or Edge on localhost).');
-        const rt = topRoute();
-        let port;
-        try { port = await pickUsbPort(helper, rt.startsWith('wifi:') || rt.startsWith('aota:') ? '' : rt); } catch (e) { return say(esc(e.message)); }
-        if (!port) return say('No USB port was picked.');
-        const r = await readProjectOverUsb(port, (t) => say(esc(t)));
-        if (!r.ok) return say(esc(r.text));
-        info = r.info; bytes = r.bytes;
-        const st = storedState(info);
-        if (st.state !== 'ok') return say(esc(st.text));
+        const rt = topRoute(), uh = 'usb:' + (rt.startsWith('wifi:') || rt.startsWith('aota:') ? '' : rt);
+        if (await usbHasHttp(uh)) {
+          info = await dev.getInfo(uh);
+          const st = storedState(info);
+          if (st.state !== 'ok') return say(esc(st.text));
+          bytes = await dev.getProject(uh);
+          if (!bytes) return say(esc(storedState({ ...info, proj: 0 }).text));
+        } else {
+          let port;
+          try { port = await pickUsbPort(helper, rt.startsWith('wifi:') || rt.startsWith('aota:') ? '' : rt); } catch (e) { return say(esc(e.message)); }
+          if (!port) return say('No USB port was picked.');
+          const r = await readProjectOverUsb(port, (t) => say(esc(t)));
+          if (!r.ok) return say(esc(r.text));
+          info = r.info; bytes = r.bytes;
+          const st = storedState(info);
+          if (st.state !== 'ok') return say(esc(st.text));
+        }
       } else {
         info = await dev.getInfo(host);
         const st = storedState(info);
@@ -3111,7 +3159,7 @@ async function doPush(manual) {
     const ok = await pushProgram(bumpless);
     pushState = ok ? '' : 'failed';
     if (ok && manual) toast((bumpless ? 'Loaded into the running device, values kept' : 'Downloaded, values were reset') + copyNote);
-  } catch { pushState = 'failed'; fail(`Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`); explainReset(project.deviceHost); }
+  } catch { pushState = 'failed'; fail(noAnswer()); explainReset(curHost()); }
   pushBusy = false;
   updatePill();
   if (compileResult.ok && progCrc() !== devicePushedCrc && pushState === '' ) schedulePush();
@@ -3122,10 +3170,10 @@ async function doPush(manual) {
 const devModal = () => $('#devModal');
 // The MQTT settings live on the board, so the card reads them when Properties opens (quietly: no board or older firmware just leaves it empty).
 async function loadMqttOnOpen() {
-  const host = project.deviceHost;
+  const host = curHost();
   try {
     const c = await dev.getMqtt(host);
-    if (!c || c.ok === false || devModal().classList.contains('hidden') || host !== project.deviceHost) return;
+    if (!c || c.ok === false || devModal().classList.contains('hidden') || host !== curHost()) return;
     mq.cfg = c;
     try { mq.tpl = await dev.getMqttTpl(host); } catch { /* older firmware */ }
     mq.msg = `${mqttConnStatus(c)} Base topic ${c.base}, client ${c.clientId}, ${c.tags} tag${c.tags === 1 ? '' : 's'} mapped.${spStatus(c)}`;
@@ -3142,7 +3190,7 @@ function mqttWatch(on) {
   mqttTimer = setInterval(async () => {
     if (devModal().classList.contains('hidden')) return mqttWatch(false);
     try {
-      const c = await dev.getMqtt(project.deviceHost);
+      const c = await dev.getMqtt(curHost());
       if (!c || c.ok === false) return;
       mq.cfg = c;
       mq.msg = `${mqttConnStatus(c)} Base topic ${c.base}, client ${c.clientId}, ${c.tags} tag${c.tags === 1 ? '' : 's'} mapped.${spStatus(c)}`;
@@ -3166,7 +3214,7 @@ function confirmDownload(usb = false) {
     const how = mode === 'live' ? 'Online mode: if you only added tags at the end, the running values are kept; otherwise the device is reset. Changes can interrupt what is running.' : 'This replaces the program on the device and resets its values. If it is running a process, that process will be interrupted.';
     m.innerHTML = `<div class="dlbox"><h3>Download to the ESP32</h3>
       <p class="small">${bytes} bytes, scan every ${esc(project.scanMs || 10)} ms. ${esc(how)}</p>
-      ${usb ? '<p class="small">Over the USB cable, to the port you just picked. No WiFi is used.</p>' : `<div class="fg"><label for="dlHost">Device address</label><input id="dlHost" value="${esc(project.deviceHost)}" spellcheck="false"></div>`}
+      ${usb ? '<p class="small">To the board on USB.</p>' : `<div class="fg"><label for="dlHost">Device address</label><input id="dlHost" value="${esc(project.deviceHost)}" spellcheck="false"></div>`}
       <p class="muted small" id="dlWho"></p>
       <label class="chk"><input type="checkbox" id="dlSkip"> Don't remind me again for ${mode === 'live' ? 'Online mode' : 'Edit mode'} downloads</label>
       <div class="row"><button id="dlGo" class="primary">Download</button><button id="dlNo">Cancel</button></div></div>`;
@@ -3197,8 +3245,8 @@ async function libsMissingOnDevice() {
   const ids = glue.ids || [];
   if (!ids.length) return null;
   let info;
-  busyShow(`Checking which libraries ${project.deviceHost} has`);
-  try { info = await dev.getInfo(project.deviceHost); } catch { return null; } // unreachable: the normal download reports it
+  busyShow(`Checking which libraries ${onUsb() ? 'the board on USB has' : project.deviceHost + ' has'}`);
+  try { info = await dev.getInfo(curHost()); } catch { return null; } // unreachable: the normal download reports it
   finally { busyHide(); }
   const need = glue.hashes || {};
   const bad = ids.filter((id) => String(info.libs?.[id]) !== String(need[id]));
@@ -3253,7 +3301,7 @@ async function ensureLibFirmware() {
   for (let i = 0; i < 25; i++) {
     await new Promise((r) => setTimeout(r, 2000));
     try {
-      const info = await dev.getInfo(project.deviceHost);
+      const info = await dev.getInfo(curHost());
       const need = miss.glue.hashes || {};
       if (miss.bad.every((id) => String(info.libs?.[id]) === String(need[id]))) { busyHide(); cons('info', 'The board is back with the library firmware.'); return true; }
       break;
@@ -3264,6 +3312,22 @@ async function ensureLibFirmware() {
   return false;
 }
 
+// Online over USB needs web requests over the cable (firmware 0.6.0). A board that answers only the older lines is offered the update;
+// a board that says nothing is let in, the status then says it is not answering.
+async function usbLiveReady() {
+  if (!onUsb() || BOARD) return true;
+  if (await usbHasHttp()) return true;
+  helper = helper || await helperEnv();
+  let port; try { port = await pickUsbPort(helper, usbRoute()); } catch { return true; }
+  if (!port) return true;
+  const r = await usbInfo(port, 4000);
+  if (!r.ok) return true;
+  if (r.info.usbhttp) { usbNew.set(curHost(), true); return true; }
+  const yes = await askDialog({ title: 'Update espLadder on this board?', wide: true, ok: 'Update', cancel: 'Not now', text: 'Online over USB needs a newer espLadder. The program stops during the update.' });
+  if (!yes) return false;
+  const back = await usbInstallFirmware(`Updating espLadder on ${board().name} over USB...`);
+  return !!(back && back.info && back.info.usbhttp);
+}
 // One download at a time: the toolbar button is greyed while the busy panel shows, but the Controller menu item and the
 // Firmware card were not, and a second Download could start while the first was still talking to the board.
 let downloading = false;
@@ -3280,10 +3344,10 @@ async function downloadNow() {
       const ix = (project.libs || []).findIndex((l) => l.name === e[0].lib);
       return fail(`Download stopped: ${e.map((x) => `${x.lib} has no pin set for "${x.label}"`).join(', ')}. Pick the pin on the library page.`, { label: `Open ${e[0].lib}`, run: () => libOpenPage(ix) });
     } }
-  // A USB port picked beside Download sends the program through the cable (through the helper's serial bridge, or Web Serial). Online mode stays on WiFi, it
-  // polls the board over the network. The browser's own port picker (no helper) only opens from a click, so it comes before anything else is awaited.
+  // A USB port picked beside Download sends the program through the cable (through the helper's serial bridge, or Web Serial), in Edit and in Online mode.
+  // The browser's own port picker (no helper) only opens from a click, so it comes before anything else is awaited.
   const route = downloadRoute();
-  const usb = mode !== 'live' && !route.startsWith('wifi:') && !route.startsWith('aota:');
+  const usb = !route.startsWith('wifi:') && !route.startsWith('aota:');
   let usbPort = null;
   if (usb) {
     if (!helper) helper = await helperEnv();
@@ -3296,17 +3360,19 @@ async function downloadNow() {
   { const rt = topRoute(); if (!usb && rt.startsWith('aota:')) { if (!(await installViaAota(rt.slice(5)))) return; } }
   if (!usb && !(await ensureLibFirmware())) return;
   if (!usb && needsNewFw()) {
-    let fw = null; try { fw = (await dev.getInfo(project.deviceHost)).fw; } catch { fw = null; }
+    let fw = null; try { fw = (await dev.getInfo(curHost())).fw; } catch { fw = null; }
     if (fw && verNum(fw) < verNum(PKG_FW)) return fail(`This program needs espLadder ${PKG_FW} or newer, and the board runs ${fw}. Update the firmware first.`, { label: 'Open the Firmware card', run: () => openSection('Firmware (build and flash)') });
   }
   if (!dlSkipped() && !(await confirmDownload(usb))) return;
   busyShow(usb ? 'Sending the program over USB' : mode === 'live' ? 'Loading your changes into the running board' : 'Sending the program to the board');
   try {
-    if (usb) return await pushProgramUsb(usbPort);
+    // A board with firmware 0.6.0 or newer takes web requests over the cable, so Download does what it does over WiFi.
+    // An older one only knows the older USB lines, which carry the program alone.
+    if (usb && !(await usbHasHttp())) return await pushProgramUsb(usbPort);
     if (mode === 'live') return await doPush(true);
     try {
-      if (await pushProgram(false)) toast(`Downloaded ${compileResult.bytes.length} bytes to the device${copyNote ? '.' + copyNote : ''}`);
-    } catch { fail(`Could not reach ${project.deviceHost}. Check power and that this computer is on the same network.`); explainReset(project.deviceHost); }
+      if (await pushProgram(false)) toast(`Downloaded ${compileResult.bytes.length} bytes to ${usb ? 'the board on USB' : 'the device'}${copyNote ? '.' + copyNote : ''}`);
+    } catch { fail(noAnswer()); explainReset(curHost()); }
   } finally { busyHide(); }
   checkDevice();
 }
@@ -3435,7 +3501,7 @@ async function syncDeviceState() {
   deviceSig = null; devicePushedCrc = null; pushState = ''; deviceMap = null;
   readDeviceForces();
   try {
-    const i = await dev.getInfo(project.deviceHost);
+    const i = await dev.getInfo(curHost());
     if (compileResult.ok && i.hasProgram && i.crc === progCrc()) { deviceSig = slotLayout(project); devicePushedCrc = i.crc; }
     else if (compileResult.ok && i.hasProgram) pushState = 'layout';
   } catch { /* offline, the pill shows it */ }
@@ -3460,7 +3526,7 @@ async function mqttAct() {
     if (bb.length) warn += ` Warning: the Base topic has ${bb.join(' ')}, only {name} and {client} are understood there ({base} would loop).`;
     const sbi = [['Group id', sp.group], ['Edge node id', sp.node], ['Device id', sp.device]].filter(([, t]) => strayBraces(t).length).map(([n, t]) => `${n} has ${strayBraces(t).join(' ')}`);
     if (sbi.length) warn += ` Warning: ${sbi.join(', ')}; only {base}, {name} and {client} are understood in a Sparkplug B id.`;
-    mq.cfg = await dev.setMqtt(project.deviceHost, text);
+    mq.cfg = await dev.setMqtt(curHost(), text);
     if (mq.cfg.ok === false) { mq.cfg = null; return show('The device rejected the settings (check lengths and characters).'); }
     // A board with older firmware ignores settings it does not know and sends back a list without them. Say so, and keep what was typed in the
     // card (otherwise the card redraws without Sparkplug B and the typed ids, and it looks as if the settings were lost).
@@ -3470,7 +3536,7 @@ async function mqttAct() {
       if (miss.length) warn += ` Warning: the board accepted the other settings, but its firmware has no ${miss.join(' or ')} yet, so that part was NOT saved on the board. Update the firmware (Properties > Firmware, Build and upload) and send again.`; }
     const tpl = $('#mqTpl').value.replace(/\r/g, '');
     if (tpl !== (mq.tpl || '')) {
-      const r = await dev.setMqttTpl(project.deviceHost, tpl);
+      const r = await dev.setMqttTpl(curHost(), tpl);
       if (r.ok === false) return show('The template was not saved: ' + (r.err || 'rejected') + '.');
       mq.tpl = tpl;
     }
@@ -3479,7 +3545,7 @@ async function mqttAct() {
     mq.msg = `${mqttConnStatus(c)} Base topic ${c.base}, client ${c.clientId}, ${c.tags} tag${c.tags === 1 ? '' : 's'} mapped.${warn}${spStatus(c)}`;
     renderDevice();
     mqttWatch(!c.connected);
-  } catch { show(`Could not reach ${project.deviceHost}, or its firmware has no MQTT. Build and upload the firmware from the Firmware section of this window.`); }
+  } catch { show(`${onUsb() ? 'The board on USB is not answering' : 'Could not reach ' + project.deviceHost}, or its firmware has no MQTT. Build and upload the firmware from the Firmware section of this window.`); }
 }
 
 // ---------- export ----------
@@ -3521,16 +3587,17 @@ async function otaSend(blob) {
 }
 
 async function otaAct(a) {
-  const host = project.deviceHost;
+  const host = curHost();
   if (a === 'otapass') {
     try {
       const r = await dev.setOtaPass(host, $('#otaPw').value, $('#otaNew').value);
       toast(r.ok ? (r.otaPass ? 'OTA password set' : 'OTA password cleared') : 'Rejected: ' + (r.err || ''));
       if (r.ok) $('#otaPw').value = $('#otaNew').value;
-    } catch { fail('Could not reach the device to set the password'); }
+    } catch { fail(onUsb() ? 'The board on USB is not answering.' : 'Could not reach the device to set the password'); }
     return;
   }
   if (a === 'otabuild') {
+    if (onUsb()) return fw('upload');   // the board picked is on USB: the firmware goes in over the cable, never over WiFi
     if (!compileResult.ok) return consoleErrors(compileResult.errors, 'Upload stopped: the program has errors');
     helper = helper || await helperEnv();
     if (!helper) return fail('Build needs the local helper (node helper/serve.js)');
@@ -3589,7 +3656,7 @@ function netReach() {
 }
 async function apAct(a) {
   const say = (m) => { const st = $('#netStatus'); if (st) st.textContent = m; };
-  const host = project.deviceHost;
+  const host = curHost();
   if (a === 'netread') {
     try {
       const r = await dev.getAp(host);
@@ -3630,16 +3697,16 @@ async function apAct(a) {
 }
 
 async function restartController() {
-  const who = boardLabel(project.deviceHost);
-  if (!(await askConfirm('Restart the board', `Restart ${project.deviceHost}${who ? ` (${who})` : ''}? Its outputs will drop while it restarts.`, 'Restart', true))) return;
+  const who = onUsb() ? '' : boardLabel(project.deviceHost);
+  if (!(await askConfirm('Restart the board', `Restart ${hostName()}${who ? ` (${who})` : ''}? Its outputs will drop while it restarts.`, 'Restart', true))) return;
   try {
-    await dev.restart(project.deviceHost);
-    cons('info', `Restart sent to ${project.deviceHost}. It will be back in a few seconds.`);
+    await dev.restart(curHost());
+    cons('info', `Restart sent to ${hostName()}. It will be back in a few seconds.`);
     devInfoText = 'Restarting...';
     const el = $('#devinfo'); if (el) el.textContent = devInfoText;
     setTimeout(checkDevice, 6000);
   } catch {
-    cons('warn', `Could not reach ${project.deviceHost}.`);
+    cons('warn', onUsb() ? 'The board on USB is not answering.' : `Could not reach ${project.deviceHost}.`);
   }
 }
 async function onDeviceClick(e) {
@@ -3653,10 +3720,10 @@ async function onDeviceClick(e) {
   else if (a === 'devrestart') restartController();
   else if (a === 'download') download();
   else if (a === 'devrun' || a === 'devstop') {
-    try { await dev.setRun(project.deviceHost, a === 'devrun'); toast(a === 'devrun' ? 'Running' : 'Stopped'); } catch { toast('Could not reach the device'); }
+    try { await dev.setRun(curHost(), a === 'devrun'); toast(a === 'devrun' ? 'Running' : 'Stopped'); } catch { toast(onUsb() ? 'The board on USB is not answering' : 'Could not reach the device'); }
     checkDevice();
   } else if (a === 'wifi') {
-    try { await dev.setWifi(project.deviceHost, $('#wifiSsid').value, $('#wifiPass').value); toast('Sent. The board is restarting.'); } catch { toast('Could not reach the device'); }
+    try { await dev.setWifi(curHost(), $('#wifiSsid').value, $('#wifiPass').value); toast('Sent. The board is restarting.'); } catch { toast(onUsb() ? 'The board on USB is not answering' : 'Could not reach the device'); }
   } else if (a === 'mqhelp') {
     // one menu instead of three About buttons scattered through the card's sub-sections
     menuUnder(t, [
@@ -4471,7 +4538,7 @@ function updatePill() {
   }
   if (mode === 'live') {
     const ps = { pushing: ' \u00B7 pushing...', pending: ' \u00B7 changes not loaded, press Download', errors: ' \u00B7 fix errors before Download', layout: ' \u00B7 differs from device, press Download', failed: ' \u00B7 push failed' }[pushState] || ' \u00B7 in sync';
-    p.textContent = live.ok ? `Online ${live.run ? 'RUN' : 'STOP'}${ps}` : 'Device offline';
+    p.textContent = live.ok ? `Online ${live.run ? 'RUN' : 'STOP'}${ps}` : onUsb() ? 'The board on USB is not answering' : 'Device offline';
     p.className = 'pill ' + (live.ok && !['errors', 'failed'].includes(pushState) ? 'ok' : 'bad');
     p.title = live.ok ? `Scan ${live.scan}. Press Download to load edits into the running device without stopping it.` : '';
   }
@@ -4532,24 +4599,30 @@ function ioEvents(list) {
     else if (kind === 2) cons('info', `${name} is back.`);
   }
 }
+let usbSilent = false;   // the board on USB stopped answering while Online, and the Console has said so
+// Asks again only when the last answer is in, so a slow USB adapter gets fewer updates, not a growing queue.
 async function pollLive() {
   if (polling) return;
   polling = true;
   try {
-    const s = await dev.getState(project.deviceHost);
+    const s = await dev.getState(curHost());
     live = { ok: true, run: s.run, scan: `${s.scanUs} us (avg ${s.avgUs ?? '?'}, max ${s.scanMaxUs})${s.over ? `, ${s.over} overrun${s.over === 1 ? '' : 's'}` : ''}` };
     liveProg = s.pus ? { us: s.pus, max: s.pmax || [] } : null;
     ioEvents(s.ev);
     updateProgTimes();
+    if (usbSilent) { usbSilent = false; cons('info', 'The board on USB is back.'); }
     if (s.data !== lastBits) { lastBits = s.data; dev.decodeTable(s.data, dt); refreshRungs(); if (tab === 'tags') refreshValues(); }
-  } catch { live.ok = false; }
+  } catch { live.ok = false; if (onUsb() && !usbSilent) { usbSilent = true; cons('warn', 'The board on USB is not answering. It keeps trying.'); } }
   polling = false;
   updatePill();
 }
 
 const simHooks = { libCall: (i, f, a) => simLibCall(i, f, a) };
+let usbHeld = false;   // Online keeps the USB port open (usblink.js)
 function setMode(m) {
   stopTimers(); trendUI.reset(); liveProg = null;
+  if (usbHeld && m !== 'live') { usbHeld = false; usblink.hold(false); }
+  if (m === 'live' && !usbHeld) { usbHeld = true; usblink.hold(true); usbSilent = false; }
   if (m === 'sim') {
     if (!compileResult.ok) { consoleErrors(compileResult.errors, 'Cannot simulate: the program has errors'); m = 'edit'; }
     else {
@@ -5359,7 +5432,8 @@ async function init() {
   else adopt(project);
   setBeforeBuild(async () => { const b = board(); if (b.none) throw new Error('No board picked yet: pick or add one in Controller Properties, Board'); await boardApply(b); });
 
-  trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist() });
+  usblink.setResolver(async (name) => { helper = helper || await helperEnv(); return pickUsbPort(helper, name); });
+  trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist(), host: () => curHost(), hostName: () => hostName() });
   trendUI.init();
   libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who, st) => libPinOptions(cur, who, st), onPins: (ix, act, a, b) => libPinsAction(ix, act, a, b), suggestFirst: (n, inst) => suggestFirst(project, board(), n, inst) });
   $('#propNav').addEventListener('click', (e) => { const b = e.target.closest('button[data-sec]'); if (b) { propSec = b.dataset.sec; propLayout(); } });
@@ -5371,7 +5445,11 @@ async function init() {
   $('#btnBrowseBoard').addEventListener('click', async () => { helper = helper || await helperEnv(); browseShared('board', () => openDevice()); });
   $('#btnEditBoard').addEventListener('click', () => openAddBoard(project.board));
   $('#btnBoardSkill').addEventListener('click', () => openSkillPopup('espladder-board-definition'));
-  $('#modeSeg').addEventListener('change', (e) => setMode(e.target.value));
+  $('#modeSeg').addEventListener('change', async (e) => {
+    const m = e.target.value;
+    if (m === 'live' && !(await usbLiveReady())) { e.target.value = mode; return; }
+    setMode(m);
+  });
   $('#side').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-tab]'); if (b) { tab = b.dataset.tab; renderAll(); return; }
     const li = e.target.closest('.treeitem.link'); if (li) { tab = li.dataset.go; if (li.dataset.lib !== undefined) libViewIx = +li.dataset.lib; renderAll(); }
@@ -5718,16 +5796,16 @@ async function restoreMode() {
   let want = null;
   try { want = localStorage.getItem('esp32-ladder-mode'); } catch { /* storage may be blocked */ }
   if (BOARD && !want) want = 'live';   // a controller's own page is for watching and editing the running program
-  if (want !== 'live' || !project.deviceHost) return;
+  if (want !== 'live' || !curHost()) return;
   try {
-    await dev.getInfo(project.deviceHost);
+    await dev.getInfo(curHost());
   } catch {
-    cons('info', `Was in Online mode last time, but ${project.deviceHost} did not answer, so this opened in Edit mode.`);
+    cons('info', `Was in Online mode last time, but ${hostName()} did not answer, so this opened in Edit mode.`);
     return;
   }
   $('#modeSeg').value = 'live';
   setMode('live');
-  cons('info', `Back in Online mode with ${project.deviceHost}.`);
+  cons('info', `Back in Online mode with ${hostName()}.`);
 }
 
 init();
