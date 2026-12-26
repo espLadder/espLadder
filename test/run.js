@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor } from '../editor/js/model.js';
+import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor, tpTagNames, TIMERS, TP_FW } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
 import { checkBoard, boardHeader, boardIni, boardSource } from '../editor/js/boardcheck.js';
@@ -110,6 +110,68 @@ const mk = (p) => { const r = compileProject(p, v3); if (!r.ok) throw new Error(
   ok(dt[S('Sub')] === 1, 'JSR runs the program');
   ok(dt[S('A')] === 7, 'RET stops the called program');
   ok(Math.abs(fv[S('R')] - 1.5 * 8) < 1e-5 || fv[S('R')] > 1.5, 'REAL multiply runs');
+}
+
+// 2c. TP, the pulse timer: .TT is the pulse, it lasts exactly the preset, a new edge needs the rung to go false first
+{
+  const p = newProject(v3);
+  p.tags = [
+    { name: 'En', type: 'BOOL', kind: 'memory' }, { name: 'Rst', type: 'BOOL', kind: 'memory' },
+    { name: 'P', type: 'TIMER', kind: 'memory', preset: 200 }, { name: 'Z', type: 'TIMER', kind: 'memory', preset: 0 },
+  ];
+  const rung = (...elements) => ({ comment: '', elements });
+  p.programs = [{ name: 'Main', mode: 'scan', intervalMs: 10, rungs: [
+    rung({ t: 'XIC', tag: 'En' }, { t: 'TP', tag: 'P' }),
+    rung({ t: 'XIC', tag: 'Rst' }, { t: 'RES', tag: 'P' }),
+    rung({ t: 'XIC', tag: 'En' }, { t: 'TP', tag: 'Z' }),
+  ] }];
+  p.active = 0;
+  const { dt, run, S } = mk(p);
+  const M = { PRE: 0, ACC: 1, EN: 2, TT: 3, DN: 4 };
+  const P = (m) => dt[S('P') + M[m]], Z = (m) => dt[S('Z') + M[m]];
+  const on = () => P('TT');
+  // counts the scans .TT is on, scan by scan, with En held to the given values
+  const pulseScans = (n, en) => { let c = 0; for (let i = 0; i < n; i++) { dt[S('En')] = en(i); run(10); c += on(); } return c; };
+  run(); ok(!on() && P('DN') === 0 && P('ACC') === 0 && P('EN') === 0, 'TP idle at start');
+  // held rung: 200 ms at a 10 ms scan is 20 scans, then .DN, and no new pulse while it stays true
+  ok(pulseScans(60, () => 1) === 20, 'TP held rung pulses for exactly the preset (20 scans)');
+  ok(!on() && P('DN') === 1 && P('ACC') === 200 && P('EN') === 1, 'TP held: .DN on, .ACC stays at the preset, .TT off');
+  // rung drops: back to idle, .ACC 0, .DN 0
+  dt[S('En')] = 0; run(10); ok(!on() && P('DN') === 0 && P('ACC') === 0 && P('EN') === 0, 'TP rung false after the pulse resets .ACC and .DN');
+  // short press: the pulse still lasts the whole preset
+  ok(pulseScans(40, (i) => (i < 2 ? 1 : 0)) === 20, 'TP short press still pulses for the whole preset');
+  ok(P('DN') === 0 && P('ACC') === 0, 'TP short press: nothing left after the pulse');
+  // .ACC counts up during the pulse
+  dt[S('En')] = 1; run(10); ok(on() && P('ACC') === 10, 'TP .ACC starts counting on the first scan');
+  run(10); ok(P('ACC') === 20, 'TP .ACC counts up');
+  // a new edge during the pulse is ignored, the pulse is not stretched or restarted
+  dt[S('En')] = 0; run(10); dt[S('En')] = 1; run(10);
+  ok(on() && P('ACC') === 40, 'TP edge during the pulse does not restart it');
+  let more = 0; for (let i = 0; i < 40; i++) { run(10); more += on(); }
+  ok(more === 16 && !on(), 'TP edge during the pulse is ignored: the pulse ends on time (20 scans in all)');
+  ok(P('DN') === 1, 'TP rung true again at the end: .DN on, and no second pulse');
+  // the rung dropped and rose again after the pulse over: a new pulse
+  dt[S('En')] = 0; run(10); dt[S('En')] = 1; run(10); ok(on(), 'TP a new edge after the pulse starts a new one');
+  // RES during the pulse with the rung held: the pulse ends and does not start again
+  dt[S('Rst')] = 1; run(10); dt[S('Rst')] = 0;
+  ok(!on() && P('DN') === 0 && P('ACC') === 0, 'TP RES ends the pulse');
+  run(10); run(10); ok(!on(), 'TP RES with the rung still true does not start a new pulse');
+  ok(P('DN') === 1, 'TP after RES with the rung held: pulse over and rung true, .DN on');
+  dt[S('En')] = 0; run(10); dt[S('En')] = 1; run(10); ok(on(), 'TP after RES the next edge pulses again');
+  // RES with the rung false ends the pulse as well, and a following edge is new
+  dt[S('En')] = 0; run(10); dt[S('Rst')] = 1; run(10); dt[S('Rst')] = 0; run(10);
+  ok(!on() && P('ACC') === 0, 'TP RES with the rung false ends the pulse');
+  // preset 0 never pulses
+  dt[S('En')] = 1; run(10); run(10);
+  ok(Z('PRE') === 0 && Z('TT') === 0 && Z('DN') === 0 && Z('ACC') === 0 && Z('EN') === 1, 'TP preset 0: no pulse, .DN off, .EN follows the rung');
+  // a rung that is true on the very first scan starts a pulse
+  const q = mk(p);
+  q.dt[q.S('En')] = 1; q.run(10);
+  ok(q.dt[q.S('P') + M.TT] === 1 && q.dt[q.S('P') + M.ACC] === 10, 'TP rung true on the first scan starts a pulse');
+  // RES leaves .EN alone for a TP tag only
+  const r = compileProject(p, v3); ok(r.ok, 'TP project compiles');
+  ok(tpTagNames(p).has('P') && !tpTagNames(p).has('Rst'), 'tpTagNames finds the TP tags');
+  ok(TIMERS.includes('TP') && TP_FW === '0.6.0', 'TP is a timer and needs firmware 0.6.0');
 }
 
 // 3. Compile errors
@@ -245,6 +307,7 @@ function crossCheck(name, proj, vectors, hooks) {
     { name: 'N0', type: 'INT', kind: 'memory', init: 3 }, { name: 'N1', type: 'INT', kind: 'memory', init: -4 }, { name: 'N2', type: 'INT', kind: 'memory', init: 0 },
     { name: 'F0', type: 'REAL', kind: 'memory', init: 2.5 }, { name: 'F1', type: 'REAL', kind: 'memory', init: -0.75 }, { name: 'F2', type: 'REAL', kind: 'memory', init: 0 },
     { name: 'T1', type: 'TIMER', kind: 'memory', preset: 120 }, { name: 'T2', type: 'TIMER', kind: 'memory', preset: 60 }, { name: 'T3', type: 'TIMER', kind: 'memory', preset: 200 },
+    { name: 'T4', type: 'TIMER', kind: 'memory', preset: 90 }, { name: 'T5', type: 'TIMER', kind: 'memory', preset: 0 },
     { name: 'C1', type: 'COUNTER', kind: 'memory', preset: 5 }, { name: 'C2', type: 'COUNTER', kind: 'memory', preset: -2 },
     { name: 'O0', type: 'BOOL', kind: 'memory' }, { name: 'O1', type: 'BOOL', kind: 'memory' }, { name: 'O2', type: 'BOOL', kind: 'memory' }, { name: 'S1', type: 'BOOL', kind: 'memory' }, { name: 'S2', type: 'BOOL', kind: 'memory' },
   ];
@@ -256,9 +319,9 @@ function crossCheck(name, proj, vectors, hooks) {
   for (let i = 0; i < 30; i++) {
     const r = rnd(10);
     const c = cond();
-    if (r === 0) rungs.push({ elements: [...c, { t: pick(['TON', 'TOF', 'RTO']), tag: pick(['T1', 'T2', 'T3']) }] });
+    if (r === 0) { const t = pick(['TON', 'TOF', 'RTO', 'TP', 'TP']); rungs.push({ elements: [...c, { t, tag: t === 'TP' ? pick(['T4', 'T5', 'T1']) : pick(['T1', 'T2', 'T3']) }] }); }
     else if (r === 1) rungs.push({ elements: [...c, { t: pick(['CTU', 'CTD']), tag: pick(['C1', 'C2']) }] });
-    else if (r === 2) rungs.push({ elements: [...c, { t: 'RES', tag: pick(['T1', 'T2', 'T3', 'C1', 'C2']) }] });
+    else if (r === 2) rungs.push({ elements: [...c, { t: 'RES', tag: pick(['T1', 'T2', 'T3', 'T4', 'T5', 'C1', 'C2']) }] });
     else if (r === 3) rungs.push({ elements: [{ t: pick(['EQU', 'NEQ', 'GRT', 'LES', 'GEQ', 'LEQ']), a: pick(nums), b: pick(nums) }, { t: 'OTE', tag: pick(['O0', 'O1', 'O2']) }] });
     else if (r === 4 || r === 5) rungs.push({ elements: [...c, { t: pick(['ADD', 'SUB', 'MUL', 'DIV']), a: pick(nums), b: pick(nums), dest: pick(dests) }] });
     else if (r === 6) rungs.push({ elements: [...c, { t: 'MOV', a: pick(nums), dest: pick(dests) }] });

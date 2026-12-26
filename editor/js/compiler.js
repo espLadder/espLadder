@@ -1,7 +1,7 @@
 // Compiles a project (tags + programs) into an LDR6 package (see package.js).
 // Tags are referenced by name (or Name.MEMBER for timers and counters). Slots are assigned by model.js slotMap.
 import { buildMqttMap } from './mqtt.js';
-import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES } from './model.js';
+import { deviceSource, OPS, CONTACTS, COILS, COMPARES, MATHS, TIMERS, COUNTERS, KINDS, DT_SIZE, PROG_MODES, TYPES, TYPE_SIZE, MEMBERS, INSTR, validName, tagByName, slotMap, slotUsage, parseRef, adopt, isOutputLike, PIN_KINDS, isPinKind, isInKind, kindLabel, tagLayout, READONLY_MEMBERS, PULSE_EDGES, tpTagNames } from './model.js';
 import { buildPackage, LIMITS, SRC_BOARD, SRC_LIB, SRC_DEV, IN_RETAIN, AIO_RETAIN, LIB_CFG } from './package.js';
 import { pinLabel, boardNetworks, pinBlock } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
@@ -185,6 +185,7 @@ export function compileProject(project, board) {
   const oteWrites = new Map();
   const readOnly = new Set();
   const written = new Set();
+  const tpTags = tpTagNames(project);   // a RES on one of these keeps .EN (kind 2), so the pulse does not start again
   const calls = project.programs.map(() => new Set());
   const progs = [];
   const strBytes = [], strOff = new Map();
@@ -280,7 +281,7 @@ export function compileProject(project, board) {
           } else if (el.t === 'RES') {
             outCount++;
             const x = tagOfType(el, ['TIMER', 'COUNTER'], 'TIMER or COUNTER');
-            if (x) { written.add(x.tag.name); emit(OPS.RES); emitU16(x.base); emit(x.tag.type === 'TIMER' ? 0 : 1); }
+            if (x) { written.add(x.tag.name); emit(OPS.RES); emitU16(x.base); emit(x.tag.type !== 'TIMER' ? 1 : tpTags.has(x.tag.name) ? 2 : 0); }
           } else if (el.t === 'ONS') {
             const x = tagOfType(el, ['BOOL'], 'BOOL');
             if (x) {

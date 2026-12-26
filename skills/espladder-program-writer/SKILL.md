@@ -86,6 +86,7 @@ Conditions first, then the output(s) at the right end.
 | `TON` | `tag` | on delay: runs while the rung is true, `.DN` after `preset` ms |
 | `TOF` | `tag` | off delay: `.DN` stays on for `preset` ms after the rung goes false |
 | `RTO` | `tag` | retentive timer, keeps its time when the rung goes false, clear with `RES` |
+| `TP` | `tag` | pulse timer: when the rung goes true the pulse `.TT` is on for exactly `preset` ms, whether the rung stays true or not. A new edge during the pulse is ignored. `.DN` is on when the pulse is over and the rung is still true. Needs firmware 0.6.0 |
 | `CTU` / `CTD` | `tag` | count up or down on each false to true change of the rung |
 | `RES` | `tag` | reset a timer or counter |
 | `ONS` | `tag` | one scan pulse when the rung goes true. A BOOL memory tag used only here |

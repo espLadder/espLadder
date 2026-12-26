@@ -1,6 +1,6 @@
 // SVG renderer for ladder rungs. Pure string output, click handling is delegated in app.js
 // through data-act / data-path / data-seq / data-idx attributes.
-import { CONTACTS, COILS, tagByName, isBox, isOutputLike, CMP_SYM, MATH_SYM } from './model.js';
+import { CONTACTS, COILS, TIMERS, tagByName, isBox, isOutputLike, CMP_SYM, MATH_SYM } from './model.js';
 import { resolveLib } from './libs.js';
 
 const RH = 70;     // row height
@@ -132,7 +132,7 @@ export function renderRung(project, ri, ctx) {
     else if (el.t === 'SCL') { op('A', el.a, v.a); op('InLo', el.inLo, v.inLo); op('InHi', el.inHi, v.inHi); op('OutLo', el.outLo, v.outLo); op('OutHi', el.outHi, v.outHi); op('Dest', el.dest, v.dest); }
     else if (el.t === 'MOV') { op('Src', el.a, v.a); op('Dest', el.dest, v.dest); }
     else if (el.t === 'CLR') op('Dest', el.dest, v.dest);
-    else if (['TON', 'TOF', 'RTO', 'CTU', 'CTD'].includes(el.t)) {
+    else if ([...TIMERS, 'CTU', 'CTD'].includes(el.t)) {
       const tg = el.tag ? tagByName(project, el.tag) : null;
       L.push([el.tag || '?', '', '', !el.tag]);
       L.push(['PRE', String(tg && tg.preset !== undefined ? tg.preset : '?'), v.pre !== undefined ? fmt(v.pre) : '', false]);
@@ -168,7 +168,7 @@ export function renderRung(project, ri, ctx) {
     });
     L.forEach((ln, i) => {
       const y = oy + 31 + i * 15;
-      const timerLine = ['PRE', 'ACC'].includes(ln[0]) && ['TON', 'TOF', 'RTO', 'CTU', 'CTD'].includes(el.t);
+      const timerLine = ['PRE', 'ACC'].includes(ln[0]) && [...TIMERS, 'CTU', 'CTD'].includes(el.t);
       if (timerLine) {
         out.push(`<text class="boxlbl" x="${x1}" y="${y}">${ln[0]}</text>`);
         out.push(`<text class="boxval" x="${x2}" y="${y}" text-anchor="end">${esc(ln[2] || ln[1])}</text>`);
