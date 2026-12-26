@@ -4,8 +4,8 @@
 // No page code here except the two small functions that draw (bootDialog, busyCancel); the rest is plain and tested.
 
 export const BOOT_TITLE = 'Hold the BOOT button';
-export const BOOT_STEPS = '1. Hold BOOT.\n2. Tap RESET.\n3. Let go of BOOT.\n4. Press Try again.\n\nNo RESET button? Unplug the board, then hold BOOT while you plug it back in.';
-export const SILENT_TEXT = 'Press RESET on the board, or unplug it and plug it back in.';
+export const BOOT_STEPS = '1. Unplug the board.\n2. Hold BOOT while you plug it back in.\n3. Let go of BOOT.\n4. Press Try again.\n\nIf it has a RESET button, you can hold BOOT and tap RESET instead.';
+export const SILENT_TEXT = 'Unplug the board and plug it back in, or press RESET if it has one.';
 export const SILENT_AFTER_MS = 10000;
 export const BOOT_CANCELLED = -2;   // the exit code uploadWithBoot gives when the person cancels the steps
 

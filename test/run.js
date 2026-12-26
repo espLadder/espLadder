@@ -1216,7 +1216,7 @@ function crossCheck(name, proj, vectors, hooks) {
     ];
     ok(no.every((t) => !bh.needsBoot(t)), 'boot help: a build error, a port in use, a missing port and a good upload are not read as BOOT: ' + no.map((t) => bh.needsBoot(t)).join());
     ok(bh.needsBoot(undefined) === false && bh.needsBoot(null) === false, 'boot help: no text is not a failure to connect');
-    ok(bh.BOOT_TITLE === 'Hold the BOOT button' && bh.BOOT_STEPS === '1. Hold BOOT.\n2. Tap RESET.\n3. Let go of BOOT.\n4. Press Try again.\n\nNo RESET button? Unplug the board, then hold BOOT while you plug it back in.' && bh.SILENT_TEXT === 'Press RESET on the board, or unplug it and plug it back in.', 'boot help: the words are the decided ones');
+    ok(bh.BOOT_TITLE === 'Hold the BOOT button' && bh.BOOT_STEPS === '1. Unplug the board.\n2. Hold BOOT while you plug it back in.\n3. Let go of BOOT.\n4. Press Try again.\n\nIf it has a RESET button, you can hold BOOT and tap RESET instead.' && bh.SILENT_TEXT === 'Unplug the board and plug it back in, or press RESET if it has one.', 'boot help: the words are the decided ones');
     const L = [{ port: '/dev/cu.A', desc: 'USB JTAG' }, { port: '/dev/cu.Bluetooth', desc: 'n/a' }];
     ok(bh.portAfterReplug(L, '/dev/cu.A') === '/dev/cu.A' && bh.portAfterReplug(L, '/dev/cu.OLD') === '/dev/cu.A' && bh.portAfterReplug(L, '') === '/dev/cu.A', 'boot help: the port stays, or the only board is used when the name changed');
     ok(bh.portAfterReplug([...L, { port: '/dev/cu.B', desc: 'CP210x' }], '/dev/cu.OLD') === '' && bh.portAfterReplug([], 'x') === '' && bh.portAfterReplug(null, 'x') === '', 'boot help: with two boards or none there is no guess');
