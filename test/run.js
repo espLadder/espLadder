@@ -1188,7 +1188,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const fwProg = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
     const progFn = fwProg.slice(fwProg.indexOf('static uint8_t* spBuf'), fwProg.indexOf('static void handleWifi()'));
     ok(/loadProgram\(spBuf, spWant, true, false\)/.test(progFn) && /ESPLADDER-PROG /.test(progFn) && /"ERR size"/.test(progFn) && /"READY"/.test(progFn) && /millis\(\) - spLast > 10000\) spDrop\(\)/.test(progFn) && /serialProgLine\(l\.substring\(15\)\)/.test(progFn), 'firmware: the USB program lines are answered, the program is saved like a WiFi download, and a stalled transfer is dropped');
-    ok(/delay\(spBuf \|\| millis\(\) - prLast < 3000 \? 1 : 20\)/.test(fwProg), 'firmware: the main loop polls the serial port quickly while a program is arriving');
+    ok(/delay\(spBuf \|\| millis\(\) - prLast < 3000 \|\| uh\.st != UH_IDLE \? 1 : 20\)/.test(fwProg), 'firmware: the main loop polls the serial port quickly while a program is arriving');
     const fwv2 = (fwProg.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv2 >= up.PROG_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that reads the USB program');
     const appSrc = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
@@ -1293,7 +1293,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const fwR = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
     const projFn = fwR.slice(fwR.indexOf('static void serialProjLine'), fwR.indexOf('static void serialLine'));
     ok(/rest == "INFO"/.test(projFn) && /projectSize\(\)/.test(projFn) && /LittleFS\.open\(PROJECT_PATH, "r"\)/.test(projFn) && /"ESPLADDER-PROJ DATA "/.test(projFn) && /n > \(long\)PR_CHUNK/.test(projFn) && /prReply\("ERR range"\)/.test(projFn), 'firmware: the USB project read answers INFO and bounded GET pieces from the stored copy');
-    ok(/startsWith\("ESPLADDER-PROJ "\)\) serialProjLine/.test(fwR) && /millis\(\) - prLast < 3000 \? 1 : 20/.test(fwR) && /PR_CHUNK = (\d+)/.exec(fwR)[1] == upj.PROJ_CHUNK, 'firmware: PROJ lines are routed, the serial port is polled quickly while one is read, and the piece size matches the editor');
+    ok(/startsWith\("ESPLADDER-PROJ "\)\) serialProjLine/.test(fwR) && /millis\(\) - prLast < 3000 \|\| uh\.st != UH_IDLE \? 1 : 20/.test(fwR) && /PR_CHUNK = (\d+)/.exec(fwR)[1] == upj.PROJ_CHUNK, 'firmware: PROJ lines are routed, the serial port is polled quickly while one is read, and the piece size matches the editor');
     const fwv3 = (fwR.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv3 >= upj.PROJ_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that answers the USB project read');
     const appS = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
@@ -2578,6 +2578,28 @@ if (gpp.status === 0) {
     ok(part('a chip that does not answer').join('|') === 'W 34 2 0|start 0|ok 0', 'a chip that does not answer is reported, nothing more is sent at start, and it is lost at once so the scan never talks to it');
     ok(part('a channel or instance that does not exist reads 0 and writes nothing').join('|') === 'get 0 0 0', 'a missing channel or instance reads 0');
   }
+}
+
+// ---- web requests over USB: the lines, base64, offsets, crc and the answer header (usbhttp.h) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'usbhttp-'));
+  const exe = path.join(d, 'usbhttp_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'usbhttp_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the USB web request code compiles without warnings: ' + b.stderr.slice(0, 600));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+    const failed = out.filter((l) => l.startsWith('FAIL'));
+    ok(failed.length === 0, 'USB web requests, every host check passes: ' + failed.join('; '));
+    ok(out.filter((l) => l.startsWith('ok')).length >= 60 && out[out.length - 1] === 'ALL OK', 'USB web requests: all the host checks ran (' + out.filter((l) => l.startsWith('ok')).length + ')');
+  }
+  // the crc in the format is the one the editor uses
+  ok(crc32(new TextEncoder().encode('123456789')) === 0xcbf43926, 'the editor crc32 gives the check value the board test uses');
+}
+// the firmware says it has it, and carries it on the lines
+{
+  const mainCpp = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(/#define FW_VERSION "0\.6\.0"/.test(mainCpp), 'the firmware is 0.6.0');
+  ok(/\\"usbhttp\\":true/.test(mainCpp), '/api/info says usbhttp:true');
 }
 
 // ---- lost chips, two chips on one bus, and the retain timing (ticket 9) ----
