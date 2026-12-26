@@ -99,3 +99,11 @@ Settled on 2026-12-26, after a fresh agent made the Waveshare ESP32-S3-POE-ETH-8
 ---
 
 ## Decisions made while building
+
+- Part 1: a feature pin that is also listed in `pins` stays usable except the RGB light pin and the battery enable pin, which block tags either way (the ticket said a pin in `pins` stays usable; only `battery.pin` and a plain `led` are meant by that). `pinBlock()` in `boardcheck.js` gives `{ why, role?, rgb? }`; the messages say "Ethernet", "I2C SDA", "I2C SCL", "Battery", "RGB light, it needs a library".
+- Part 1: a library setting with no role may use the RGB light pin; one with a role other than the board's I2C wire of the same role may not.
+- Part 2: the define for the swap is `STATUS_RGB_ORDER_RGB`. `order` on a plain LED is an error. The swap in `statusLed()` swaps the red and green arguments.
+- Part 3: the library has no shared frequency (a pulse out tag's frequency is ignored by the light). A library "with no wire roles at all" means none of sda, scl, sck, miso, mosi, cs has a pin (address and freq are not wires). The unset data pin (-1) writes nothing.
+- Part 3: the library settings are named `pin`, `swap`, `bright`; the two firmware builds used the old Waveshare fixture (the same board features) and a C3 test board with the library on its plain LED pin.
+- Part 4: `test/fixtures/waveshare_s3_poe_8di_8ro.json` keeps the agent's `BOOT` with `invert` (the ticket says a BOOT button is `invert`) and the agent's `BUZZER` as output only. Pins 17, 18 and 40 are `io`. The buzzer warn is "Boot strap. Needs a pulse out tag, about 1000 Hz".
+- Part 4: the skill test checks that `editor/js/skilltext.js` matches the skill files, and that no skill, doc or app.js comment says "Copy ID" without "and version".

@@ -144,7 +144,7 @@ function initModals() {
 // A question with its own styled dialog, instead of the browser's confirm() and prompt() boxes. Resolves true or
 // false for a confirmation, the typed text (or null) when `input` is given. A destructive question starts on
 // Cancel, so Enter alone never does the damage. Escape and a click outside both cancel.
-// extra: { label, run } adds a button that runs something and leaves the dialog open (the About box uses it for Copy ID).
+// extra: { label, run } adds a button that runs something and leaves the dialog open (the About box uses it for Copy ID and version).
 function askDialog({ title, text = '', input = null, ok = 'OK', cancel = 'Cancel', danger = false, wide = false, extra = null }) {
   return new Promise((resolve) => {
     const m = $('#askModal');

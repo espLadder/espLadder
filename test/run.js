@@ -2706,12 +2706,13 @@ if (gpp.status === 0) {
 // ---- the Waveshare ESP32-S3-POE-ETH-8DI-8RO board, written by an AI from the board skill (ticket 11) ----
 {
   const { requiredSettings } = await import('../editor/js/requires.js');
+  const { pinBlock } = await import('../editor/js/boardcheck.js');
   const def = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'));
   const ck = checkBoard(def);
   ok(ck.errors.length === 0, 'the Waveshare board definition is accepted: ' + ck.errors.join('; '));
   const wb = ck.board;
   const req = wb.requires[0];
-  ok(req.id === 'tca9554' && req.pins.length === 8 && req.pins.every((p, i) => p.ch === i && p.number === 101 + i && p.name === 'RELAY' + (i + 1)), 'its relays are tca9554 pins 101 to 108 named RELAY1 to RELAY8');
+  ok(req.id === 'tca9554' && req.pins.length === 8 && req.pins.every((p, i) => p.ch === i && p.number === 101 + i && p.name === 'RO' + (i + 1)), 'its relays are tca9554 pins 101 to 108 named RO1 to RO8');
   const man = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
   const st = requiredSettings(man, req, wb);
   ok(st.sda === 42 && st.scl === 41 && st.addr === 32, 'the chip is wired to SDA 42, SCL 41 and address 32 from the board');
@@ -2720,7 +2721,15 @@ if (gpp.status === 0) {
   pr.libs = [{ id: 'tca9554', name: 'IO1', needBy: wb.id, settings: st, pins: req.pins.map((p) => ({ ch: p.ch, number: p.number, name: p.name })) }];
   pr.tags.push({ name: 'Relay1', type: 'BOOL', kind: 'output', desc: '', pin: 101, pull: 'none', invert: false });
   const cr = compileProject(pr, wb);
-  ok(cr.ok, 'a program with a tag on RELAY1 compiles for the Waveshare board: ' + JSON.stringify(cr.errors));
+  ok(cr.ok, 'a program with a tag on RO1 compiles for the Waveshare board: ' + JSON.stringify(cr.errors));
+  // the three groups of pins: the pins of a feature are written once, in the feature (board pins and light ticket, part 4)
+  const featurePins = [12, 13, 14, 15, 16, 39, 38, 41, 42];
+  ok(featurePins.every((n) => !def.reserved.some((r) => r.pin === n) && !def.pins.some((p) => p.pin === n)), 'the Waveshare board writes its Ethernet, RGB light and I2C pins once, in the feature, and in neither pins nor reserved');
+  const pn = (n) => def.pins.find((p) => p.pin === n);
+  ok(pn(17)?.name === 'RS485_TX' && pn(18)?.name === 'RS485_RX' && /RS485/.test(pn(17).warn) && pn(40)?.name === 'RTC_INT' && /clock chip/.test(pn(40).warn) && [17, 18, 40].every((n) => pn(n).caps === 'io'), 'RS485 and the clock interrupt are usable pins with a warning');
+  ok(!def.reserved.some((r) => [17, 18, 40].includes(r.pin)) && wb.led.order === 'rgb' && /#define STATUS_RGB_ORDER_RGB 1/.test(boardHeader(wb)), 'the light has red and green swapped');
+  ok(/pulse out tag, about 1000 Hz/.test(pn(46).warn) && /strap/i.test(pn(46).warn), 'the buzzer says it needs a pulse out tag and is a boot strap');
+  ok(pinBlock(wb, 12).why === 'Ethernet' && pinBlock(wb, 39).why === 'Ethernet' && pinBlock(wb, 42).role === 'sda', 'the app works out the blocked pins from the features');
 }
 
 // ---- shared wires and wiring errors (ticket 9) ----
@@ -2964,6 +2973,20 @@ if (gpp.status === 0) {
       ok(part('a channel no tag uses is 0').join('|').endsWith('rgb 9 0 255 0'), 'a channel no tag uses is 0: ' + part('a channel no tag uses is 0').join('|'));
     }
   }
+}
+
+// ---- the skills and the docs (board pins and light ticket, part 4) ----
+{
+  const { SKILLS } = await import('../editor/js/skilltext.js');
+  const rd = (f) => fs.readFileSync(path.join(here, '..', f), 'utf8');
+  const sk = rd('skills/espladder-board-definition/SKILL.md');
+  ok(SKILLS.every((x) => x.text === rd(`skills/${x.id}/SKILL.md`)), 'the skill text in the editor is the same as the skill files (node tools/make_skilltext.mjs)');
+  const all = [...fs.readdirSync(path.join(here, '../skills')).map((d) => rd(`skills/${d}/SKILL.md`)), ...fs.readdirSync(path.join(here, '../docs')).filter((f) => f.endsWith('.md') && f !== 'board-pins-and-light-ticket.md').map((f) => rd(`docs/${f}`)), rd('TODO.md'), rd('editor/js/app.js')];
+  ok(all.every((t) => !/Copy ID(?! and version)/.test(t)), 'the button is called Copy ID and version everywhere');
+  ok(/Copy ID and version/.test(sk) && !/Reserve any GPIO a library uses/.test(sk), 'the board skill names the button and no longer says to reserve every GPIO a library uses');
+  ok(/"order": "rgb"/.test(sk) && /pulse out tag, about 1000 Hz/.test(sk) && /esp32-s3-devkitc-1/.test(sk) && /RO1/.test(sk) && !/RELAY1/.test(sk), 'the board skill has order, the buzzer warning, the generic PlatformIO board and RO1');
+  ok(/three groups/i.test(rd('docs/setup-flow-design.md')) && /three groups/i.test(rd('docs/library-design.md')) && /order/.test(rd('docs/library-design.md')), 'the design docs describe the three groups of pins, the light rule and order');
+  ok(/RO1 to RO8/.test(rd('TODO.md')) && /39/.test(rd('TODO.md')), 'the Waveshare list in TODO.md has the new names and the reset pin');
 }
 
 console.log(`${passes} passed, ${fails} failed`);
