@@ -30,6 +30,7 @@ import { initTouch, initDrawer, touchLifted } from './touch.js';
 import { sendWifiOverUsb, WIFI_USB_FW } from './usbwifi.js';
 import { sendProgramOverUsb, pickUsbPort, usbProgSupported } from './usbprog.js';
 import * as conlog from './conlog.js';
+import { uploadWithBoot, bootDialog, busyCancel, waitText, nap, portAfterReplug, BOOT_CANCELLED } from './boothelp.js';
 import { usbInfo, usbSetRun, USB_INFO_FW } from './usbinfo.js';
 import { readProjectOverUsb, PROJ_USB_FW } from './usbproj.js';
 import { spCheck, spText, spSummary, spStatus, SP_DEF_NTP } from './sparkplug.js';
@@ -2766,8 +2767,8 @@ async function fwNow(action) {
   const via = topRoute();
   if (action === 'upload' && via.startsWith('aota:')) { const ok = await installViaAota(via.slice(5)); if (ok) drawPortList(); return; }
   if (action === 'upload' && via.startsWith('wifi:')) { project.deviceHost = via.slice(5); persist(); drawPortList(); await otaAct('otabuild'); return; }
-  const code = await helperRun(action, board().pioEnv, via, logFw);
-  if (code === 0) { toast(`${action} finished`); consSettle(); } else fail(`Firmware ${action} failed (exit ${code}). See the Firmware log in Controller Properties.`, null, 'firmware');
+  const code = action === 'upload' ? await uploadUsb(via) : await helperRun(action, board().pioEnv, via, logFw);
+  if (code === 0) { toast(`${action} finished`); consSettle(); } else if (code === BOOT_CANCELLED) cons('warn', 'Upload cancelled: the board was not in upload mode.'); else fail(`Firmware ${action} failed (exit ${code}). See the Firmware log in Controller Properties.`, null, 'firmware');
 }
 
 async function checkDevice() {
@@ -3264,7 +3265,8 @@ async function ensureLibFirmware() {
       await bgFinishFirst();
       await libApply(miss.glue);
       busyShow('Building and uploading the firmware over USB');
-      const code = await helperRun('upload', board().pioEnv, route, logFw);
+      const code = await uploadUsb(route);
+      if (code === BOOT_CANCELLED) { busyHide(); cons('warn', 'Download stopped: the board was not in upload mode.'); return false; }
       if (code !== 0) { busyHide(); fail(`Firmware upload failed (exit ${code}). See the Firmware log in Controller Properties.`, null, 'download'); return false; }
       cons('info', 'Firmware uploaded over USB. Waiting for the board to restart...');
     }
@@ -3341,16 +3343,36 @@ async function downloadNow() {
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const wifiAskedFor = new Set();   // ports already asked about WiFi in this session ("USB only" is an answer)
 async function usbPort_() { try { return await pickUsbPort(helper, topRoute()); } catch { return null; } }
+// Waits with no time limit for the board to answer on USB (it may take a RESET or a replug, and the port may get a new
+// name). The waiting box has a Cancel button. Resolves { port, info }, or { cancelled: true }.
 async function waitUsbInfo(match, say) {
-  for (let i = 0; i < 30; i++) {
-    await sleepMs(i ? 2000 : 1500);
-    const port = await usbPort_();
+  const t0 = Date.now(), st = { cancelled: false };
+  for (let i = 0; !st.cancelled; i++) {
+    busyShow(waitText(say, Date.now() - t0));
+    busyCancel(busyEl, () => { st.cancelled = true; });
+    await nap(i ? 2000 : 1500, st);
+    if (st.cancelled) break;
+    busyShow(waitText(say, Date.now() - t0));
+    busyCancel(busyEl, () => { st.cancelled = true; });
+    const port = (await usbPort_()) || await portBack();
     if (!port) continue;
-    busyShow(say);
     const r = await usbInfo(port, 3000);
     if (r.ok && match(r.info)) return { port, info: r.info };
   }
-  return null;
+  return { cancelled: true };
+}
+// The board's port when it came back under another name (after a replug): the only board plugged in.
+async function portBack() {
+  try { const p = portAfterReplug(await helperPorts(), topRoute()); return p ? await pickUsbPort(helper, p) : null; } catch { return null; }
+}
+// Upload over USB. A board that never entered upload mode gets the BOOT steps and is tried again (editor/js/boothelp.js).
+// Resolves the exit code, or BOOT_CANCELLED.
+async function uploadUsb(route) {
+  const r = await uploadWithBoot({
+    boardId: board().id, route, ports: helperPorts, ask: async (o) => { if (busyEl) busyEl.style.visibility = 'hidden'; try { return await bootDialog(document, o); } finally { if (busyEl) busyEl.style.visibility = ''; } },
+    upload: (port, onText) => helperRun('upload', board().pioEnv, port, (s) => { logFw(s); onText(s); }),
+  });
+  return r.code;
 }
 // Builds espLadder for the picked board (with this project's libraries) and uploads it over USB.
 async function usbInstallFirmware(why) {
@@ -3364,12 +3386,13 @@ async function usbInstallFirmware(why) {
     busyShow(`Building espLadder for ${board().name}. The first download takes a little longer.`);
     if (glue) await libApply(glue);
     logFw(`${why}\\n`);
-    const code = await helperRun('upload', board().pioEnv, topRoute(), logFw);
+    const code = await uploadUsb(topRoute());
+    if (code === BOOT_CANCELLED) { busyHide(); cons('warn', 'Download stopped: the board was not in upload mode.'); return null; }
     if (code !== 0) { busyHide(); fail(`The firmware build or upload failed (exit ${code}). The reason is in the Firmware log.`, { label: 'Open the Firmware log', run: () => openSection('Firmware (build and flash)') }, 'download'); return null; }
     const need = (glue && glue.hashes) || {};
     const back = await waitUsbInfo((i) => Object.keys(need).every((id) => String(i.libs?.[id]) === String(need[id])), 'Waiting for the board to start espLadder');
     busyHide();
-    if (!back) { fail('The firmware was uploaded but the board did not answer over USB afterwards. Unplug it, plug it back in and press Download again.', null, 'download'); return null; }
+    if (back.cancelled) { cons('warn', 'Download stopped: you cancelled the wait for the board.'); return null; }
     cons('info', `espLadder ${back.info.fw} is on the board.`);
     setDevState(back.info);
     return back;
