@@ -9,6 +9,7 @@ import { BOARD, BOARD_EDITOR_FW } from './model.js';
 import { boardCopy, packProject, unpackProject, storedState, PROJECT_FW } from './projstore.js';
 import { createLibView } from './libview.js';
 import { checkBoard, boardSource, pinLabel, hasWifi } from './boardcheck.js';
+import { mountBoardForm } from './boardform.js';
 import { openBrowse } from './browse.js';
 import { registryList, registryEntry } from './regclient.js';
 import { unmetRequires, planRequires, requiredSettings } from './requires.js';
@@ -4103,25 +4104,24 @@ function openAddBoard(editId) {
   const m = $('#fwModal');
   const old = editId ? allBoards().find((b) => b.id === editId) : null;
   if (editId && !old) return toast('That board is not on this computer or in this project any more.');
-  m.innerHTML = `<div class="dlbox" style="max-width:640px;width:92vw"><h3>${old ? 'Edit board: ' + esc(old.name) : 'Add a board'}</h3>
-    <p class="muted small">${old ? 'This is the definition of the board: pins, network, LED, build settings. Change what you need, then save it for this project only, or as a new board you can pick in other projects too.' : 'Ask your AI to write a board definition with the espladder-board-definition skill (give it the board\'s name or a link to its pinout), then paste the result here.'} <a href="#" id="abSkill">Need the skill?</a></p>
-    <textarea id="abText" spellcheck="false" placeholder='{ "format": "espladder-board", ... }' style="width:100%;height:${old ? 340 : 230}px;font:12px ui-monospace,Menlo,Consolas,monospace"></textarea>
+  m.innerHTML = `<div class="dlbox bfbox"><h3>${old ? 'Edit board: ' + esc(old.name) : 'Add a board'}</h3>
+    <p class="muted small">${old ? 'This is the definition of the board: pins, network, LED, build settings. Change what you need, then save it for this project only, or as a new board you can pick in other projects too.' : 'Ask your AI to write a board definition with the espladder-board-definition skill (give it the board\'s name or a link to its pinout), then paste the result in the JSON view.'} <a href="#" id="abSkill">Need the skill?</a></p>
+    <div id="abBody"></div>
     <div id="abErr" class="small" style="color:var(--bad);white-space:pre-wrap;margin-top:6px"></div>
     <div class="row">${old ? '<button class="primary" id="abAdd" title="The changed board is kept inside this project file. Other projects keep the board as it was.">Save for this project only</button><button id="abNew" title="Keep it on this computer too, under a new name, to pick in other projects">Save as a new board...</button>' : '<button class="primary" id="abAdd">Add board</button><button id="abBrowse" title="Boards other people have shared, ready to add">Browse shared boards...</button>'}<button id="abClose">Close</button></div></div>`;
-  if (old) $('#abText').value = JSON.stringify(boardSource(old), null, 2);
+  const bf = mountBoardForm($('#abBody'), { def: old ? boardSource(old) : null, taken: (id) => allBoards().some((b) => b.id === id) });
   m.classList.remove('hidden');
   const close = () => { m.classList.add('hidden'); m.innerHTML = ''; m.onmousedown = null; document.removeEventListener('keydown', key, true); };
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
   document.addEventListener('keydown', key, true);
-  m.onmousedown = (e) => { if (e.target === m && !$('#abText').value.trim()) close(); };  // pasted AI output is not thrown away by a stray click
+  m.onmousedown = (e) => { if (e.target === m && bf.blank()) close(); };  // pasted AI output is not thrown away by a stray click
   $('#abClose').onclick = close;
   if ($('#abBrowse')) $('#abBrowse').onclick = async () => { helper = helper || await helperEnv(); close(); browseShared('board', () => openAddBoard()); };
   $('#abSkill').onclick = (e) => { e.preventDefault(); close(); openSkillPopup('espladder-board-definition'); };
   const read = () => {
-    let def;
-    try { def = JSON.parse($('#abText').value.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (er) { $('#abErr').textContent = `That is not valid JSON: ${er.message}`; return null; }
+    const def = bf.def(); if (!def) return null;
     const r = checkBoard(def);
-    if (r.errors.length) { $('#abErr').textContent = r.errors.map((x) => '- ' + x).join('\n'); return null; }
+    if (r.errors.length) { bf.showErrors(r.errors); return null; }
     return { def, r };
   };
   // where: 'project' (this project only) or 'mine' (on this computer and in this project)
@@ -4138,7 +4138,7 @@ function openAddBoard(editId) {
   $('#abAdd').onclick = () => {
     const x = read(); if (!x) return;
     // changing the id of a board must not land on another board
-    if (old && x.r.board.id !== old.id && allBoards().some((b) => b.id === x.r.board.id)) { $('#abErr').textContent = `- "id" ${x.r.board.id} is already a board, pick another`; return; }
+    if (old && x.r.board.id !== old.id && allBoards().some((b) => b.id === x.r.board.id)) { bf.showErrors([`"id" ${x.r.board.id} is already a board, pick another`]); return; }
     save(x.def, x.r, old ? 'project' : 'mine');
   };
   if ($('#abNew')) $('#abNew').onclick = async () => {
@@ -4152,11 +4152,11 @@ function openAddBoard(editId) {
       for (let n = 2; allBoards().some((b) => b.id === id); n++) id = `${id.replace(/_\d+$/, '')}_${n}`.slice(0, 40);
       def = { ...def, id, name: name.trim().slice(0, 80) };
       r = checkBoard(def);
-      if (r.errors.length) { $('#abErr').textContent = r.errors.map((e) => '- ' + e).join('\n'); return; }
+      if (r.errors.length) { bf.showErrors(r.errors); return; }
     }
     save(def, r, 'mine');
   };
-  $('#abText').focus();
+  bf.focus();
 }
 
 // "Add library" popup: a searchable list of the libraries that can be added, each with an Add button.
