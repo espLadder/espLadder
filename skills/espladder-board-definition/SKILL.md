@@ -58,7 +58,7 @@ Optional, each only when the board has it:
 - Every GPIO is in one of three groups, never two:
   - Used by an espLadder feature (`ethernet`, `i2c`, an RGB `led`, `battery`): written once, in the feature, in neither `pins` nor `reserved`.
   - Would break the board (flash, PSRAM, USB, UART0): `reserved`, with a short `why`.
-  - Everything else, also a pin with a part wired to it (RS485, a clock interrupt, a card slot, a header pin): `pins`, with a `name` and a short `warn`.
+  - Everything else, also a pin with a part wired to it (RS485, a clock interrupt, a card slot, a header pin): `pins`. When a part is wired to it, add a `name` and a short `warn`.
 - `network`: `"wifi"` and/or `"ethernet"`, or `[]` for USB only. Never guessed from the chip. ESP32-H2 and P4 have no WiFi.
 - `ethernet` (required when `network` lists it): `w5500` on SPI (optional `int`, `rst`), or `lan8720` on the ESP32's own port (`clock` one of `gpio0_in`, `gpio0_out`, `gpio16_out`, `gpio17_out`). A W5500 needs the Arduino core 3, so set `pio.platform` to the pioarduino release known to build: `https://github.com/pioarduino/platform-espressif32/releases/download/53.03.13/platform-espressif32.zip`. Leave Ethernet pins out of `pins`.
 - `led`: a plain LED is its GPIO, which must also be in `pins`. An addressable RGB LED is `{ "pin": n, "type": "rgb" }` and stays out of `pins`. Add `"order": "rgb"` only when the maker's code shows red and green swapped (left out is the normal WS2812). espLadder shows its status on the light until a program uses its pin.

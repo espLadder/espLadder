@@ -1707,7 +1707,7 @@ function libPinOptions(cur, who, setting) {
   const feat = libFeaturePins(setting).filter((f) => !pins.some((p) => p.pin === f.pin));
   const has = cur !== null && cur !== undefined && cur !== '' && +cur >= 0;
   const extra = has && !pins.some((p) => p.pin === +cur) && !feat.some((f) => f.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
-  const fopts = feat.map((f) => `<option value="${f.pin}" ${has && +cur === f.pin ? 'selected' : ''}>${f.label} (GPIO ${f.pin})${users.get(f.pin) ? ' [used by ' + esc(users.get(f.pin)) + ']' : ''}</option>`).join('');
+  const fopts = feat.map((f) => `<option value="${f.pin}" ${has && +cur === f.pin ? 'selected' : ''}>${f.label} (GPIO ${f.pin})${users.get(f.pin) ? (f.label.startsWith('I2C') ? ` [shared with ${esc(users.get(f.pin).split('.')[0])}]` : ` [used by ${esc(users.get(f.pin))}]`) : ''}</option>`).join('');
   return `<option value="" ${has ? '' : 'selected'}>not set</option>${extra}${fopts}` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
 }
 // What a new library pin setting starts as: the library's own default, else the board's I2C wire for an sda or scl role.

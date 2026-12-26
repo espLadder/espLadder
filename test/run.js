@@ -2441,6 +2441,8 @@ function crossCheck(name, proj, vectors, hooks) {
   const back = ls.readLibrary(dir, 'exio');
   ok(back && back.data.version === '1.2.0' && back.review.length === 0, 'store: a saved library reads back whole');
   ls.saveLibrary(dir, mk({ version: '1.3.0' }));
+  const pinsOnly = { ...JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8')), functions: [] };   // as the app holds it once it is added
+  ok(ls.saveLibrary(path.join(dir, 'pins'), pinsOnly).id === 'tca9554' && ls.readLibrary(path.join(dir, 'pins'), 'tca9554'), 'store: a library that only supplies pins is saved and read back');
   ok(ls.listLibraries(dir).length === 1 && ls.listLibraries(dir)[0].version === '1.3.0', 'store: saving again replaces the copy');
   const throws = (f) => { try { f(); return false; } catch { return true; } };
   ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id and a bad manifest are refused');
