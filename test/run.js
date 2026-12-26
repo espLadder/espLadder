@@ -2389,6 +2389,10 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(unmetRequires(proj, board).length === 2, 'nothing added: both are unmet');
   proj.libs.push({ name: 'relays2', id: 'tca9554', settings: { address: 33 } });
   ok(unmetRequires(proj, board).length === 1 && unmetRequires(proj, board)[0].id === 'io_x', 'any instance of the library counts, whatever its name or settings');
+  const needs = (p) => compileProject(p, board).warnings.filter((w) => /needs the library/.test(w.msg)).map((w) => w.msg);
+  const np = emptyProject(board);
+  ok(needs(np).length === 2 && /needs the library tca9554\./.test(needs(np)[0]), 'a library the board needs and the project lacks is a warning');
+  ok(compileProject(np, board).ok, 'and it does not stop the program');
   ok(unmetRequires({ libs: [] }, { requires: [] }).length === 0 && unmetRequires({}, {}).length === 0, 'no requires, nothing unmet');
 
   const reqs = [{ id: 'tca9554', version: '1.0.0' }, { id: 'old', version: '2.0.0' }, { id: 'gone' }, { id: 'pulled' }, { id: 'pulse' }];  // pulse: no longer built in

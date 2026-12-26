@@ -7,6 +7,7 @@ import { pinLabel, boardNetworks, pinBlock } from './boardcheck.js';
 import { resolveLib, getManifest, manifestHash, ARG_TYPE_CODE, RET_TYPE_CODE, libPins, settingValue } from './libs.js';
 import { libraryPins, checkLibraryPins, PIN_MIN, rangeTable, hasPins } from './libpins.js';
 import { checkWiring } from './libwiring.js';
+import { unmetRequires } from './requires.js';
 const MAX_RETAIN = LIMITS.retain;
 
 // Chip facts for the analog kinds (not board facts: every board with the chip has them).
@@ -410,6 +411,7 @@ export function compileProject(project, board) {
     }
   }
   if (board && !board.none) for (const m of checkWiring(project, board)) err(m, 'libs');
+  if (board && !board.none) for (const q of unmetRequires(project, board)) warn(`${board.name} needs the library ${q.id}. Add it on the Libraries page`, 'libs');
   if (libs.length > LIMITS.libs) err(`At most ${LIMITS.libs} library instances`, 'libs');
   const retains = [];
   for (const t of project.tags) {

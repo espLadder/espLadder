@@ -17,6 +17,8 @@ Things Vaughn finds while trying the app, sorted by where they are. New notes go
   - To decide: does a new board start empty, or from a list of common chips with the usual pins already filled in?
   - Wait for the board pins and light work (docs/board-pins-and-light-ticket.md): it changes what a definition holds.
 
+- [ ] **Board page text below the buttons** (Decided, 2026-12-26). In Controller Properties, Board, the text that starts "A board is a definition" runs on from the last button. Put it in its own paragraph under the buttons.
+
 ## Download
 
 - [ ] **Say the first download takes longer** (Decided, 2026-12-26). The install question ends with "The first build takes a few minutes, later ones less." Replace that sentence with "The first download takes a little longer." Same wording anywhere else the app says it.

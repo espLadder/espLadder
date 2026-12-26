@@ -3774,6 +3774,13 @@ async function addManifest(m, settings, opt = {}) {
   const bad = checkManifest(m);
   if (bad.length) { const e = new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : '')); e.errors = bad; throw e; }
   m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || []; m.functions = m.functions || [];
+  // A library the board is still waiting for, added by hand: it gets the settings, pin numbers and names from the board definition.
+  const b = board(), req = opt.needBy ? null : unmetRequires(project, b).find((x) => x.id === m.id);
+  if (req) {
+    settings = { ...(settings || {}), ...requiredSettings(m, req, b) };
+    opt = { ...opt, needBy: b.id, quiet: true, pins: req.pins };
+    toast(`Added ${m.name || m.id} with the settings and pins from ${b.name}.`);
+  }
   if (!opt.needBy && (m.settings.length || hasPins(m))) {
     const f = await libAddForm(m, newLibInstance(project, m).name);
     if (!f) return null;
@@ -3863,9 +3870,9 @@ async function addSavedLibrary(id) {
 // ---------- libraries a board requires (boardcheck.js "requires") ----------
 // When a board is picked or loaded, the libraries it asks for are added by themselves and marked "needed by this board"
 // on the Libraries page. A library with custom code still asks first (the code runs on the board). A library that can't
-// be found goes to the Console with the reason; the board still works without it. The next Download puts them on the board.
+// be found gets a popup with the reason (not at start up: ask false). Until it is added the compiler warns too. The next Download puts them on the board.
 let requiresBusy = false;
-async function offerRequires(b) {
+async function offerRequires(b, ask = true) {
   if (requiresBusy || !b || b.none) return;
   const unmet = unmetRequires(project, b);
   if (!unmet.length) return;
@@ -3895,7 +3902,11 @@ async function offerRequires(b) {
         added.push(r.name);
       } catch (err) { cons('warn', `Library ${r.req.id} (needed by ${b.name}) was not added: ${err.message}`); }
     }
-    for (const m of plan.missing) cons('warn', `${b.name} needs the library ${m.req.id}, but ${m.why}. The board still works; add the library from Libraries when it is available.`);
+    if (plan.missing.length && ask) {
+      const names = plan.missing.flatMap((m) => (m.req.pins || []).map((p) => p.name || p.number));
+      const text = [...plan.missing.map((m) => `${b.name} needs the library ${m.req.id}, but ${m.why}.`), ...(names.length ? ['', `Until you add it, these pins do not work: ${names.join(', ')}.`] : [])].join('\n');
+      askDialog({ title: plan.missing.length === 1 ? 'This board needs a library' : 'This board needs libraries', text, ok: 'Add library...', cancel: 'Later', wide: true }).then((yes) => { if (yes) { closeDevice(); tab = 'libs'; renderAll(); openAddLibrary(); } });
+    }
     if (added.length) toast(`Added ${added.join(', ')}, needed by ${b.name}. The next Download puts ${added.length === 1 ? 'it' : 'them'} on the board.`);
   } finally { requiresBusy = false; }
 }
@@ -5672,7 +5683,7 @@ async function init() {
   if (BOARD) { $('#portSel').style.display = 'none'; project.deviceHost = location.host; }
   changed(true);
   if (BOARD) boardStart(hadSaved).then(restoreMode); else restoreMode();
-  if (hadSaved) offerRequires(board());
+  if (hadSaved) offerRequires(board(), false);
 }
 
 // First thing on a page the board serves: the controller is the one it was loaded from, and a browser that has no
