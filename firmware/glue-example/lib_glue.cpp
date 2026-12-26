@@ -16,10 +16,11 @@ static int g_drv[LVM_MAX_LIB] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 static bool g_dirty[LVM_MAX_LIB];
 static PinLib* g_pin[LVM_MAX_LIB];        // the instances that supply pins, as PinLib (firmware/src/pinlib.h)
 static PinWiring g_wire[LVM_MAX_LIB];     // where each is wired, from its settings that have a role
+static uint64_t g_pins[LVM_MAX_LIB];     // the GPIO pins each instance holds in its settings of type pin, one bit each (0 to 63)
 
 int lvm_lib_attach(int lg_inst, const LvmLib* lg_l) {
   if (lg_inst < 0 || lg_inst >= LVM_MAX_LIB) return LVM_E_LIBMISSING;
-  g_dirty[lg_inst] = false; g_pin[lg_inst] = nullptr; g_wire[lg_inst] = PinWiring();
+  g_dirty[lg_inst] = false; g_pin[lg_inst] = nullptr; g_wire[lg_inst] = PinWiring(); g_pins[lg_inst] = 0;
   return LVM_E_LIBMISSING;
 }
 
@@ -30,7 +31,7 @@ void lvm_lib_detach(void) {
         default: break;
       }
     }
-    g_obj[inst] = nullptr; g_drv[inst] = -1; g_dirty[inst] = false; g_pin[inst] = nullptr; g_wire[inst] = PinWiring();
+    g_obj[inst] = nullptr; g_drv[inst] = -1; g_dirty[inst] = false; g_pin[inst] = nullptr; g_wire[inst] = PinWiring(); g_pins[inst] = 0;
   }
 }
 
@@ -47,6 +48,12 @@ PinLib* lvm_pinlib(int lg_inst, PinWiring* lg_w) {
   if (lg_inst < 0 || lg_inst >= LVM_MAX_LIB || !g_pin[lg_inst]) return nullptr;
   *lg_w = g_wire[lg_inst];
   return g_pin[lg_inst];
+}
+
+bool lvm_lib_uses_pin(int lg_pin) {
+  if (lg_pin < 0 || lg_pin > 63) return false;
+  for (int lg_inst = 0; lg_inst < LVM_MAX_LIB; lg_inst++) if ((g_pins[lg_inst] >> lg_pin) & 1u) return true;
+  return false;
 }
 
 void lvm_lib_post(void) {

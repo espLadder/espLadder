@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
-import { checkBoard, boardHeader, boardIni } from '../editor/js/boardcheck.js';
+import { checkBoard, boardHeader, boardIni, boardSource } from '../editor/js/boardcheck.js';
 import { compileProject } from '../editor/js/compiler.js';
 import { buildPackage, parsePackage, toHex, crc32 } from '../editor/js/package.js';
 import { scan, createRuntime, initTable } from '../editor/js/vm.js';
@@ -2894,6 +2894,46 @@ if (gpp.status === 0) {
   ok(batt.errors.length === 0 && pinBlock(batt.board, 37).why === 'Battery' && pinBlock(batt.board, 1) === null, 'pinBlock covers the battery pins, a battery pin listed in pins stays usable: ' + batt.errors.join('; '));
   const appSrc1 = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8'), viewSrc1 = fs.readFileSync(path.join(here, '..', 'editor/js/libview.js'), 'utf8');
   ok(/'I2C SDA'/.test(appSrc1) && /label: 'RGB light'/.test(appSrc1) && /libPinOptions\(libPinDefault\(st\), '', st\)/.test(appSrc1) && /pinOptions\(v \?\? null, `\$\{inst\.name\}\.\$\{s\.name\}`, s\)/.test(viewSrc1), 'the add form and the library page offer the I2C wires and the RGB light to the settings that may use them, and the form starts on the I2C wires');
+}
+
+// ---- the status light is espLadder's until a program uses its pin (board pins and light ticket, part 2) ----
+{
+  const rawBoards = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const base = rawBoards.find((b) => b.id === 'esp32_s3_devkitc_1');
+  const rgbBoard = (led) => checkBoard({ ...base, led });
+  const grb = rgbBoard({ pin: 38, type: 'rgb' }), rg = rgbBoard({ pin: 38, type: 'rgb', order: 'rgb' }), g2 = rgbBoard({ pin: 38, type: 'rgb', order: 'grb' });
+  ok(grb.errors.length === 0 && !('order' in grb.board.led) && !/STATUS_RGB_ORDER/.test(boardHeader(grb.board)), 'no led order is the normal one: nothing kept, no define');
+  ok(g2.errors.length === 0 && !('order' in g2.board.led) && !/STATUS_RGB_ORDER/.test(boardHeader(g2.board)), 'order grb is the same as leaving it out');
+  ok(rg.errors.length === 0 && rg.board.led.order === 'rgb' && /#define STATUS_RGB_ORDER_RGB 1/.test(boardHeader(rg.board)) && /STATUS_RGB_PIN 38/.test(boardHeader(rg.board)), 'order rgb is kept in the cleaned board and written to the header');
+  ok(rgbBoard({ pin: 38, type: 'rgb', order: 'bgr' }).errors.some((e) => /"led.order"/.test(e)) && rgbBoard({ pin: 38, type: 'rgb', order: 5 }).errors.length > 0, 'any other order is an error');
+  ok(checkBoard({ ...base, led: { pin: 2, type: 'plain', order: 'rgb' } }).errors.some((e) => /"led.order"/.test(e)), 'an order on a plain LED is an error');
+  const again = checkBoard(boardSource(rg.board));
+  ok(again.errors.length === 0 && again.board.led.order === 'rgb', 'the cleaned board with an order is valid when checked again');
+  const fw = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(/lvm_lib_uses_pin\(pin\)/.test(fw) && /STATUS_RGB_ORDER_RGB/.test(fw), 'the firmware status light gives way to a library pin, and swaps red and green for order rgb');
+  // the generated glue says which pins its libraries hold
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  const { manifestHash } = await import('../editor/js/libs.js');
+  const sens = { id: 'sens', name: 'Sensor', version: '1.0.0', include: [], preamble: 'struct Sens { Sens(int a, int b) {} };', type: 'Sens', new: 'new Sens(pin, other)', settings: [{ name: 'pin', type: 'pin' }, { name: 'other', type: 'pin' }, { name: 'rate', type: 'int', default: 3 }], functions: [{ id: 'read', name: 'SENS_READ', label: 'Read', args: [], ret: 'int', expr: '0' }] };
+  const pr = newProject(v3); pr.manifests = { sens }; pr.libs = [{ name: 'S1', id: 'sens', settings: { pin: 38, other: 5, rate: 3 } }];
+  const g = generateGlue(pr);
+  ok(/bool lvm_lib_uses_pin\(int/.test(g.cpp), 'the generated glue has lvm_lib_uses_pin');
+  ok(/lvm_lib_uses_pin/.test(fs.readFileSync(path.join(here, '../firmware/src/pinlib.h'), 'utf8')) && /lvm_lib_uses_pin/.test(fs.readFileSync(path.join(here, '../firmware/glue-example/lib_glue.cpp'), 'utf8')), 'pinlib.h declares it and the example glue has it');
+  if (gpp.status === 0) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gluepin-'));
+    fs.writeFileSync(path.join(d, 'lib_glue.cpp'), g.cpp);
+    const exe = path.join(d, 'gluepin_host');
+    const b = spawnSync('g++', ['-O1', '-Wall', '-Wextra', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'gluepin_host.cpp'), path.join(d, 'lib_glue.cpp'), path.join(here, '../firmware/src/ladder_vm.cpp')], { encoding: 'utf8' });
+    ok(b.status === 0, 'the glue with lvm_lib_uses_pin compiles: ' + b.stderr.slice(0, 600));
+    if (b.status === 0) {
+      const out = spawnSync(exe, ['0x' + (manifestHash(sens) >>> 0).toString(16), 'sens', '38', '5'], { encoding: 'utf8' }).stdout;
+      const line = (k) => out.split('\n').find((l) => l.startsWith(k)) || '';
+      ok(line('before:') === 'before: 0' && line('attach:') === 'attach: 0', 'no library, no pin: ' + out);
+      ok(line('used:') === 'used: 1' && line('other:') === 'other: 0' && line('second setting:') === 'second setting: 1', 'true for a pin a setting holds, false for another');
+      ok(line('unset:') === 'unset: 0 0 0', 'an unset pin (-1) and a pin out of range are not used');
+      ok(line('after detach:') === 'after detach: 0 0', 'false after detach');
+    }
+  }
 }
 
 console.log(`${passes} passed, ${fails} failed`);

@@ -39,6 +39,7 @@ export function generateGlue(project) {
   P('static bool g_dirty[LVM_MAX_LIB];');
   P('static PinLib* g_pin[LVM_MAX_LIB];        // the instances that supply pins, as PinLib (firmware/src/pinlib.h)');
   P('static PinWiring g_wire[LVM_MAX_LIB];     // where each is wired, from its settings that have a role');
+  P('static uint64_t g_pins[LVM_MAX_LIB];     // the GPIO pins each instance holds in its settings of type pin, one bit each (0 to 63)');
   const hasOff = mans.some((m) => (m.functions || []).some((f) => f.off));
   if (hasOff) {
     P('static uint32_t g_called[LVM_MAX_LIB];  // functions with an "off" that ran this scan, one bit each');
@@ -50,13 +51,14 @@ export function generateGlue(project) {
 
   P('int lvm_lib_attach(int lg_inst, const LvmLib* lg_l) {');
   P('  if (lg_inst < 0 || lg_inst >= LVM_MAX_LIB) return LVM_E_LIBMISSING;');
-  P('  g_dirty[lg_inst] = false; g_pin[lg_inst] = nullptr; g_wire[lg_inst] = PinWiring();');
+  P('  g_dirty[lg_inst] = false; g_pin[lg_inst] = nullptr; g_wire[lg_inst] = PinWiring(); g_pins[lg_inst] = 0;');
   if (hasOff) P('  g_called[lg_inst] = 0; g_was[lg_inst] = 0;');
   mans.forEach((m, d) => {
     P(`  if (strcmp(lg_l->name, ${q(m.id)}) == 0) {`);
     P(`    if (lg_l->hash != ${hex(manifestHash(m))}) return LVM_E_LIBHASH;`);
     P(`    g_drv[lg_inst] = ${d};`);
     (m.settings || []).forEach((st, i) => { P(`    int ${st.name} = lg_l->nArgs > ${i} ? lg_l->args[${i}] : 0; (void)${st.name};`); });
+    for (const st of m.settings || []) if (st.type === 'pin') P(`    if (${st.name} >= 0 && ${st.name} < 64) g_pins[lg_inst] |= 1ull << ${st.name};`);   // an unset pin is -1
     if (m.new) P(`    g_obj[lg_inst] = (void*)(${m.new});`);
     if (m.pins) {
       P(`    g_pin[lg_inst] = static_cast<PinLib*>((${m.type}*)g_obj[lg_inst]);`);
@@ -78,7 +80,7 @@ export function generateGlue(project) {
   P('        default: break;');
   P('      }');
   P('    }');
-  P('    g_obj[inst] = nullptr; g_drv[inst] = -1; g_dirty[inst] = false; g_pin[inst] = nullptr; g_wire[inst] = PinWiring();');
+  P('    g_obj[inst] = nullptr; g_drv[inst] = -1; g_dirty[inst] = false; g_pin[inst] = nullptr; g_wire[inst] = PinWiring(); g_pins[inst] = 0;');
   P('  }');
   P('}');
   P('');
@@ -122,6 +124,12 @@ export function generateGlue(project) {
   P('  if (lg_inst < 0 || lg_inst >= LVM_MAX_LIB || !g_pin[lg_inst]) return nullptr;');
   P('  *lg_w = g_wire[lg_inst];');
   P('  return g_pin[lg_inst];');
+  P('}');
+  P('');
+  P('bool lvm_lib_uses_pin(int lg_pin) {');
+  P('  if (lg_pin < 0 || lg_pin > 63) return false;');
+  P('  for (int lg_inst = 0; lg_inst < LVM_MAX_LIB; lg_inst++) if ((g_pins[lg_inst] >> lg_pin) & 1u) return true;');
+  P('  return false;');
   P('}');
   P('');
   P('void lvm_lib_post(void) {');

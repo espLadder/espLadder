@@ -1456,6 +1456,7 @@ static void statusLed() {
   last = millis();
   if (progValid) for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD && prog.out[i].number == pin) { lastKey = -1; return; }
   if (progValid && aio_uses_pin(&prog, pin)) { lastKey = -1; return; }
+  if (progValid && lvm_lib_uses_pin(pin)) { lastKey = -1; return; }   // a library holds the pin in a setting
   bool blink = (millis() / 500) & 1;
   int key = !progValid ? 0 : running ? ((forcesOn && nForces) ? 3 : 1) : (blink ? 2 : 4);
   if (key == lastKey) return;
@@ -1465,10 +1466,15 @@ static void statusLed() {
   digitalWrite(pin, (key == 1 || key == 3 || key == 2) ? HIGH : LOW);
 #else
   static const uint8_t rgb[5][3] = { { 0, 0, 8 }, { 0, 24, 0 }, { 24, 12, 0 }, { 24, 0, 0 }, { 0, 0, 0 } };
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
-  rgbLedWrite(pin, rgb[key][0], rgb[key][1], rgb[key][2]);
+#ifdef STATUS_RGB_ORDER_RGB
+  const int cr = 1, cg = 0;   // the board's light has red and green the other way round: swap the arguments
 #else
-  neopixelWrite(pin, rgb[key][0], rgb[key][1], rgb[key][2]);
+  const int cr = 0, cg = 1;
+#endif
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  rgbLedWrite(pin, rgb[key][cr], rgb[key][cg], rgb[key][2]);
+#else
+  neopixelWrite(pin, rgb[key][cr], rgb[key][cg], rgb[key][2]);
 #endif
 #endif
 }

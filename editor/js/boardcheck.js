@@ -9,7 +9,8 @@
 //   "network": ["wifi"],                                  // wifi, ethernet, both, or [] / left out: no network (USB only)
 //   "ethernet": { "chip": "w5500", "cs": 16, "sck": 15, "miso": 14, "mosi": 13, "int": 12, "rst": 39 }
 //            or { "chip": "lan8720", "mdc": 23, "mdio": 18, "power": 12, "addr": 0, "clock": "gpio17_out" },
-//   "led": 2  or  { "pin": 38, "type": "rgb" },           // a status LED: a plain pin, or one RGB LED (WS2812) on a data pin
+//   "led": 2  or  { "pin": 38, "type": "rgb", "order": "rgb" },   // a status LED: a plain pin, or one RGB LED (WS2812) on a data pin; "order" only when red and green are swapped
+//        espLadder shows its status on the light until the program uses its pin (a tag, or a library pin setting)
 //   "battery": { "pin": 1, "ratio": 4.9, "enable": 37, "enableLevel": 0 },   // battery voltage = pin millivolts x ratio
 //   "i2c": { "sda": 42, "scl": 41 },                      // the board's I2C wires: they fill in SDA and SCL of the libraries it requires
 //   "pio": { "board": "esp32dev", "flags": ["-DARDUINO_USB_CDC_ON_BOOT=0"], "extra": ["board_build.partitions = default_8MB.csv"],
@@ -149,6 +150,10 @@ export function checkBoard(def) {
       if (!isPin(def.led.pin)) e('"led.pin" must be a GPIO number');
       else if (def.led.type === 'plain') { if (!usable.has(def.led.pin)) e(`"led" pin ${def.led.pin} is not in "pins"`); else led = def.led.pin; }
       else led = { pin: def.led.pin, type: 'rgb' };
+      if (def.led.order !== undefined) {
+        if (!['grb', 'rgb'].includes(def.led.order) || def.led.type !== 'rgb') e('"led.order" must be "grb" (the normal WS2812) or "rgb" (red and green swapped), and only for an RGB LED');
+        else if (led && def.led.order === 'rgb') led.order = 'rgb';
+      }
     } else e('"led" must be a GPIO number, or { "pin": n, "type": "rgb" } for an RGB LED, or left out');
   }
 
@@ -279,7 +284,7 @@ export function boardHeader(b) {
     else { d('ETH_LAN8720', 1); d('ETH_MDC', x.mdc); d('ETH_MDIO', x.mdio); d('ETH_POWER', x.power ?? -1); d('ETH_ADDR', x.addr ?? 0); d('ETH_CLK', ETH_CLOCK_DEF[x.clock]); }
   }
   if (Number.isInteger(b.led)) d('LED_PIN', b.led);
-  else if (b.led && b.led.type === 'rgb') d('STATUS_RGB_PIN', b.led.pin);
+  else if (b.led && b.led.type === 'rgb') { d('STATUS_RGB_PIN', b.led.pin); if (b.led.order === 'rgb') d('STATUS_RGB_ORDER_RGB', 1); }
   if (b.battery) {
     d('BATTERY_PIN', b.battery.pin); d('BATTERY_RATIO', `${/[.e]/.test(String(b.battery.ratio)) ? b.battery.ratio : b.battery.ratio + '.0'}f`);
     if (b.battery.enable !== undefined) { d('BATTERY_EN_PIN', b.battery.enable); d('BATTERY_EN_LEVEL', b.battery.enableLevel ? 1 : 0); }
