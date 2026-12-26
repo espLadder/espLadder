@@ -14,7 +14,7 @@
     { "pin": 10, "caps": "i", "name": "DI7", "invert": true, "pull": "up" },
     { "pin": 11, "caps": "i", "name": "DI8", "invert": true, "pull": "up" },
     { "pin": 46, "caps": "o", "name": "BUZZER", "warn": "Boot strap. Needs a pulse out tag, about 1000 Hz" },
-    { "pin": 0, "caps": "io", "name": "BOOT", "invert": true, "warn": "BOOT button, boot strap, also on the pin header" },
+    { "pin": 0, "caps": "io", "name": "BOOT", "invert": true, "pull": "up", "warn": "BOOT button, boot strap, also on the pin header" },
     { "pin": 1, "caps": "io" },
     { "pin": 2, "caps": "io" },
     { "pin": 3, "caps": "io", "warn": "Boot strap" },

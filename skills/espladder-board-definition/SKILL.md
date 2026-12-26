@@ -13,7 +13,7 @@ Use this when the user wants to program an ESP32 board with espLadder (a ladder 
 2. Look everything up first (board, pinout, parts), then ask the library question once (step 5). Trust sources in this order, and say which you used: the maker's schematic, the maker's product or wiki page, the maker's demo code, then community configs (say they are less certain). Do not take pins from memory when a source exists.
 3. Find the PlatformIO board id and check it exists. If the board has no entry of its own, use the generic one for the chip (`esp32-s3-devkitc-1`) and set flash, PSRAM and partitions in `pio.extra`.
 4. Include only the features below the board really has. Nothing is on by default.
-5. Parts: an add-on chip a ladder program would use (relay or input expander, ADC, PWM chip) is a library on its pins. A part on one GPIO (a buzzer, a button, an LED) is a named pin, never a library. Ask about libraries ONCE, in one short message, and only for chips a program would use (not an RTC, RS485 transceiver or SD card). Ask whether a library exists and its id (the library's About box, **Copy ID and version**, gives a ready `requires` entry). Never guess an id. If the user already said which library to use or that there is none, do not ask.
+5. Parts: an add-on chip a ladder program would use (relay or input expander, ADC, PWM chip) is a library on its pins. A part on one GPIO (a buzzer, a button, an LED) is a named pin, never a library. Ask about libraries ONCE, in one short message, and only for chips a program would use (not an RTC, RS485 transceiver or SD card). Ask whether a library exists and its id (the library's About box, **Copy ID and version**, gives a ready `requires` entry). Never guess an id. If the user already said which library to use or that there is none, do not ask. With no library, leave that chip's pins out and say so.
 
 ## Format
 
@@ -26,7 +26,7 @@ Use this when the user wants to program an ESP32 board with espLadder (a ladder 
   "network": ["wifi"],
   "pins": [
     { "pin": 0, "caps": "io", "warn": "BOOT button, boot strap" },
-    { "pin": 4, "caps": "io", "name": "DI1", "invert": true, "pull": "up" },
+    { "pin": 4, "caps": "i", "name": "DI1", "invert": true, "pull": "up" },
     { "pin": 34, "caps": "i" }
   ],
   "reserved": [ { "pin": 19, "why": "USB D-" } ],
@@ -50,9 +50,9 @@ Optional, each only when the board has it:
 
 - `format` is exactly `espladder-board`. Always write `network` and `pio`.
 - `id`: 3 to 40 lowercase letters, digits, underscores. `chip`: ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2 or ESP32-P4.
-- `pins` lists every GPIO the user may use. `caps`: `io`, `i` (input only) or `o`. Optional per pin: `name` (up to 16 letters, digits, `_ . -`, starting with a letter, as printed on the board), `warn` (80 characters), `invert`, `pull` (`up` or `down`). A tag on the pin starts with them.
-  - `name`: as printed on the board (`RO1`, `DI1`). Leave it out when only a number is printed.
-  - `invert: true` when the input reads LOW when on (most opto inputs) or an output is on when LOW. `pull` when the input needs the chip's own resistor. Both describe the part soldered on the board, also when the pin is on a header too (a BOOT button: `invert`).
+- `pins` lists every GPIO the user may use. `caps`: what the wiring allows: `i` for an opto input, `o` for a buzzer or driver, else `io`. Optional per pin: `name` (up to 16 letters, digits, `_ . -`, starting with a letter, as printed on the board), `warn` (80 characters), `invert`, `pull` (`up` or `down`). A tag on the pin starts with them.
+  - `name`: as printed on the circuit board (`RO1`, `DI1`), else after the part wired to it (`RS485_TX`). Leave it out when there is neither.
+  - `invert: true` when the input reads LOW when on (most opto inputs) or an output is on when LOW. `pull` when the input needs the chip's own resistor. Both describe the part soldered on the board, also when the pin is on a header too (a BOOT button: always `invert` and `pull` `up`).
   - Proof for `invert` and `pull`: the maker's schematic, documentation or demo code. A community config alone is not enough: LEAVE them OUT and tell the user to check them. Never guess.
   - A part that needs a tone or PWM (a passive buzzer): `warn` says so, like "Needs a pulse out tag, about 1000 Hz".
 - Every GPIO is in one of three groups, never two:
