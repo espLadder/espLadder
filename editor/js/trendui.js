@@ -11,12 +11,16 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 
 export function createTrendUI(ctx) {
   const { $, project, mode, dt, toast, fail } = ctx;
+  const host = ctx.host || (() => project().deviceHost), hostName = ctx.hostName || (() => project().deviceHost);   // the board picked beside Download: usb:<port> or the WiFi address
   const sim = new TrendCore();
   let data = null;               // last capture: { names, kinds, t (ms vs trigger), v: [Float64Array per channel], trig, every }
   let view = { t0: 0, t1: 1 };   // visible time range (ms)
   let curA = null, curB = null;  // cursor times (ms)
   let polling = null, status = '', armed = false;
   let running = false, follow = true;   // running trend: recording, and whether the view sticks to the newest samples
+
+  // a poll starts only when the one before has its answer, so a slow USB adapter gets fewer reads, not a growing queue
+  const once = (f) => { let busy = false; return async () => { if (busy) return; busy = true; try { await f(); } finally { busy = false; } }; };
 
   const cfg = () => {
     const p = project();
@@ -189,10 +193,10 @@ export function createTrendUI(ctx) {
       if (!live) { sim.armRun(slots, c.every, c.cap); polling = setInterval(runPollSim, 200); }
       else {
         try {
-          const r = await dev.trendStart(p.deviceHost, { every: c.every, cap: c.cap, run: true, slots });
+          const r = await dev.trendStart(host(), { every: c.every, cap: c.cap, run: true, slots });
           if (!r.ok) { running = false; return setStatus('Board refused: ' + (r.err || '')); }
-        } catch { running = false; return fail(`Could not reach ${p.deviceHost}, or the firmware is older and has no running trend. Update the firmware.`); }
-        polling = setInterval(runPollLive, 350);
+        } catch { running = false; return fail(`Could not reach ${hostName()}, or the firmware is older and has no running trend. Update the firmware.`); }
+        polling = setInterval(once(runPollLive), 350);
       }
       runStatus(); render();
       return;
@@ -206,11 +210,11 @@ export function createTrendUI(ctx) {
       polling = setInterval(simPoll, 150);
     } else {
       try {
-        const r = await dev.trendStart(p.deviceHost, { every: c.every, pre: c.pre, post: c.post, slots, trig: c.trig ? { slot: trigSlot, mode: c.mode } : null });
+        const r = await dev.trendStart(host(), { every: c.every, pre: c.pre, post: c.post, slots, trig: c.trig ? { slot: trigSlot, mode: c.mode } : null });
         if (!r.ok) return setStatus('Board refused: ' + (r.err || ''));
-      } catch { return fail(`Could not reach ${p.deviceHost}, or the firmware is older and has no trend support. Update the firmware.`); }
+      } catch { return fail(`Could not reach ${hostName()}, or the firmware is older and has no trend support. Update the firmware.`); }
       setStatus(c.trig ? 'Armed on the board, waiting for the trigger...' : 'Recording on the board...');
-      polling = setInterval(livePoll, 350);
+      polling = setInterval(once(livePoll), 350);
     }
   }
   function runPollSim() {
@@ -222,7 +226,7 @@ export function createTrendUI(ctx) {
   }
   async function runPollLive() {
     try {
-      const r = await dev.trendGet(project().deviceHost, cursor);
+      const r = await dev.trendGet(host(), cursor);
       if (r.first > cursor && cursor) lost += r.first - cursor;
       const rows = [];
       if (r.n) {
@@ -269,7 +273,7 @@ export function createTrendUI(ctx) {
   }
   async function livePoll() {
     try {
-      const r = await dev.trendGet(project().deviceHost);
+      const r = await dev.trendGet(host());
       if (r.state === TR.DONE) {
         clearInterval(polling);
         const w = new Int32Array(fromHex(r.data).buffer.slice(0), 0, r.n * (1 + r.nch)), rows = [];
@@ -284,12 +288,12 @@ export function createTrendUI(ctx) {
       running = false;
       stopped = 'you pressed Stop';
       if (mode() === 'sim') sim.stop();
-      else { try { await dev.trendStop(project().deviceHost); } catch { /* it stops recording here either way */ } }
+      else { try { await dev.trendStop(host()); } catch { /* it stops recording here either way */ } }
       runStatus(); render();
       return;
     }
     if (mode() === 'sim') { sim.stop(); simPoll(); if (sim.state === TR.DONE) return; }
-    else { try { await dev.trendStop(project().deviceHost); await livePoll(); } catch { setStatus('Could not stop (no connection).'); } }
+    else { try { await dev.trendStop(host()); await livePoll(); } catch { setStatus('Could not stop (no connection).'); } }
   }
 
   // ---- drawing ----

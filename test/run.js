@@ -1336,7 +1336,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const fwv2 = (fwProg.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv2 >= up.PROG_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that reads the USB program');
     const appSrc = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
-    ok(/const usb = mode !== 'live' && !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\)/.test(appSrc) && /pushProgramUsb\(usbPort\)/.test(appSrc), 'editor: Download goes through the cable when a USB port is the route beside it');
+    ok(/const usb = !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\)/.test(appSrc) && /pushProgramUsb\(usbPort\)/.test(appSrc), 'editor: Download goes through the cable when a USB port is the route beside it');
     ok(appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await ensureLibFirmware()', appSrc.indexOf('await pickUsbPort()')) && appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await confirmDownload(', appSrc.indexOf('await pickUsbPort()')), 'editor: the USB port picker opens before anything is awaited, because it only opens from a click');
   }
   // Board facts and run/stop over USB (editor/js/usbinfo.js, firmware serialLine ESPLADDER-INFO / ESPLADDER-RUN)
@@ -1384,7 +1384,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const prep = app.slice(app.indexOf('async function usbPrepare('), app.indexOf('// On entering Online mode'));
     ok(prep.indexOf('Install espLadder') < prep.indexOf('askWifiUsb()') && prep.indexOf('askWifiUsb()') < prep.indexOf('confirmLibFirmware('), 'Download over USB: firmware, then WiFi, then library firmware');
     ok(/hasWifi\(b\) && !info\.wifiset/.test(prep), 'WiFi is only asked for when the board definition lists it');
-    ok(!/dismissedRequires/.test(app) && !/'Not now'/.test(app), 'a board\'s libraries are added without a "Not now" popup');
+    ok(!/dismissedRequires/.test(app) && (app.match(/'Not now'/g) || []).length === 1 && /usbLiveReady/.test(app.slice(app.indexOf("cancel: 'Not now'") - 1500, app.indexOf("cancel: 'Not now'"))), 'a board\'s libraries are added without a "Not now" popup (the one "Not now" left is the update question for Online over USB)');
     const html = fs.readFileSync(path.join(here, '../editor/index.html'), 'utf8');
     ok(html.indexOf('id="btnRunStop"') > 0 && html.indexOf('id="btnRunStop"') < html.indexOf('id="btnDownload"'), 'top bar: Run/Stop sits beside Download');
   }
@@ -1524,6 +1524,140 @@ function crossCheck(name, proj, vectors, hooks) {
   let bad = null; try { await espotaSend({ host: '127.0.0.1', password: 'wrong', file: f }); } catch (e) { bad = e; }
   ok(bad && /password/i.test(bad.message), 'Arduino OTA reports a wrong password');
   dev2.close();
+}
+
+// ---- everything over USB (editor/js/usblink.js, editor/js/device.js), against the fake port test/mock_usb.js ----
+{
+  const ul = await import('../editor/js/usblink.js');
+  const dv = await import('../editor/js/device.js');
+  const { createMockUsb } = await import('./mock_usb.js');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const crcHex = (u8) => crc32(u8).toString(16).padStart(8, '0');
+  // the lines
+  ok(ul.beginLine(7, 'POST', '/api/run', 1, 'text/plain') === 'ESPLADDER-HTTP BEGIN 7 POST /api/run 1 text/plain\n' && ul.beginLine(7, 'GET', '/api/info', 0, '') === 'ESPLADDER-HTTP BEGIN 7 GET /api/info 0 -\n', 'usb http: BEGIN lines');
+  ok(ul.dataLine(7, 192, new Uint8Array([1, 2, 3])) === 'ESPLADDER-HTTP DATA 7 192 AQID\n', 'usb http: DATA lines carry offset and standard base64 with padding');
+  ok(ul.parseLine('ESPLADDER-HTTP READY 9').kind === 'READY' && ul.parseLine('ESPLADDER-HTTP ACK 9 192').n === 192 && ul.parseLine('ESPLADDER-HTTP RES 9 200 application/json').status === 200 && ul.parseLine('ESPLADDER-HTTP RES 9 404 -').type === ''
+    && ul.parseLine('ESPLADDER-HTTP PART 9 384 AQID').off === 384 && ul.parseLine('ESPLADDER-HTTP DONE 9 3 55bc801d').crc === 0x55bc801d && ul.parseLine('ESPLADDER-HTTP ERR 9 busy\r').word === 'busy', 'usb http: board lines are read');
+  ok(!ul.parseLine('I (123) wifi: connected') && !ul.parseLine('ESPLADDER-HTTP ACK x 1') && !ul.parseLine('ESPLADDER-HTTP DONE 9 3 XYZ') && !ul.parseLine('ESPLADDER-HTTP READY 0') && !ul.parseLine('ESPLADDER-HTTP READY 70000') && !ul.parseLine('ESPLADDER-HTTP PART 9 0 not base64!'), 'usb http: log lines and damaged lines are ignored');
+  { const fd = new FormData(); fd.append('program', new Blob([new Uint8Array([1, 2, 3])]), 'p.ldr');
+    const b = await ul.bodyBytes(fd);
+    ok(/^multipart\/form-data;\s*boundary=/.test(b.type) && b.bytes.length > 3 && !(await ul.bodyBytes('', {})).bytes.length && (await ul.bodyBytes('x', { 'Content-Type': 'text/plain' })).type === 'text/plain', 'usb http: a FormData body becomes bytes and a multipart type'); }
+
+  const mk = spawn(process.execPath, [path.join(here, 'mock_device.js'), '9241'], { stdio: 'ignore' });
+  const wifi = spawn(process.execPath, [path.join(here, 'mock_device.js'), '9242'], { stdio: 'ignore' });   // the WiFi address that must stay untouched
+  await new Promise((r) => setTimeout(r, 700));
+  const B = 'http://127.0.0.1:9241', WIFI = '127.0.0.1:9242';
+  const seen = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = (u, o) => { seen.push(String(u)); return realFetch(u, o); };
+  const port = createMockUsb({ base: B });
+  ul.setResolver(async (name) => (name === '/dev/cu.gone' ? null : port));
+  ul.setIdleMs(150);
+  const H = 'usb:/dev/cu.mock';
+  const jj = (u) => realFetch(B + u).then((r) => r.json());
+  try {
+    await jj('/mock/fw?v=0.6.0');
+    port.noise = true;
+    // every function of device.js, once, with log lines in between
+    const prog = compileProject(newProject(v3), v3).bytes;
+    let r = await dv.getInfo(H);
+    ok(r.app === 'espLadder' && r.usbhttp === true && r.fw === '0.6.0', 'usb: getInfo');
+    r = await dv.sendProgram(H, prog, false, 'My project');
+    ok(r.ok === true && port.requests.some((q) => q.path.startsWith('/api/programbin?name=My%20project') && /^multipart\/form-data;boundary=/.test(q.type)), 'usb: sendProgram goes up as multipart over several 192 byte pieces, with the name percent-encoded');
+    ok(port.lines.some((l) => /^ESPLADDER-HTTP BEGIN \d+ POST \/api\/programbin\?name=My%20project \d+ multipart\/form-data;boundary=\S+$/.test(l)) && port.lines.filter((l) => / DATA /.test(l)).every((l) => Buffer.from(l.split(' ')[4], 'base64').length <= 192), 'usb: the BEGIN line has no spaces in its fields and no DATA piece is over 192 bytes');
+    r = await dv.sendProgram(H, prog, true, 'My project');
+    ok(r.ok === true && r.keep === true, 'usb: a bumpless download');
+    ok((await dv.getState(H)).n > 0 && (await dv.setRun(H, true)).run === true && (await dv.getState(H)).run === true, 'usb: getState and setRun');
+    ok((await dv.setRun(H, false)).run === false, 'usb: setRun stops');
+    r = await dv.setMqtt(H, 'enabled=0\nhost=broker.local\nport=1883\n');
+    ok(r.host === 'broker.local' && (await dv.getMqtt(H)).host === 'broker.local', 'usb: setMqtt and getMqtt');
+    ok((await dv.setMqttTpl(H, 'a/{name}')).ok && await dv.getMqttTpl(H) === 'a/{name}', 'usb: the MQTT template, as text');
+    ok((await dv.setMqttMap(H, 'Motor\nStart\n')).tags === 2, 'usb: setMqttMap');
+    ok((await dv.setForces(H, 'on 1\nf 5 1\n')).ok && (await dv.getForces(H)).includes('f 5 1'), 'usb: setForces and getForces');
+    await dv.setForces(H, 'on 1\n');
+    await jj('/mock/fw?v=0.6.0');
+    const mdev = prog && (await dv.setValue(H, 900, 7));
+    ok(mdev && mdev.ok === true && (await jj('/mock/get?slot=900')).v === 7, 'usb: setValue');
+    ok((await dv.getAp(H)).defaultSsid === 'espLadder-mock' && (await dv.setAp(H, 'mode=0\nssid=Shop\n')).ok, 'usb: getAp and setAp');
+    ok((await dv.setOtaPass(H, '', 'secret')).ok && (await dv.getInfo(H)).otaPass === true && (await dv.setOtaPass(H, 'secret', '')).ok, 'usb: setOtaPass');
+    await dv.setWifi(H, 'Shop Net', 'pa&ss word');
+    ok(port.lines.some((l) => / POST \/api\/wifi\?ssid=Shop%20Net&pass=pa%26ss%20word 0 text\/plain$/.test(l)), 'usb: setWifi (the login is percent-encoded in the path, an empty body gets a type)');
+    ok((await dv.trendStart(H, { every: 1, cap: 300, run: true, slots: [5] })).ok && (await dv.trendGet(H, 0)).nch === 1 && (await dv.trendStop(H)).ok, 'usb: the trend calls');
+    const pj = new Uint8Array(1000).map((_, i) => (i * 7) & 255);
+    ok((await dv.sendProject(H, pj)).ok && Buffer.from(await dv.getProject(H)).equals(Buffer.from(pj)), 'usb: sendProject and getProject give the same bytes back (1000 bytes, 6 pieces out)');
+    await dv.sendProgram(H, prog, false, 'x');
+    ok(await dv.getProject(H) === null, 'usb: a 404 reads as no project copy');
+    const gz = new Uint8Array(3000); gz[0] = 0x1f; gz[1] = 0x8b;
+    ok((await dv.sendEditor(H, gz)).ok && (await dv.removeEditor(H)).ok, 'usb: sendEditor and removeEditor');
+    ok((await dv.restart(H)).rebooting === true, 'usb: restart answers before the board goes');
+    let e0 = null; try { await dv.sendFirmware(H, new Blob([new Uint8Array([0xe9])]), ''); } catch (e) { e0 = e; }
+    ok(e0 && /USB/.test(e0.message), 'usb: the OTA upload says it is not for the cable');
+    // ids: new for every request, in 1 to 65535
+    const ids = port.lines.filter((l) => / BEGIN /.test(l)).map((l) => +l.split(' ')[2]);
+    ok(ids.length > 20 && new Set(ids).size === ids.length && ids.every((i) => i >= 1 && i <= 65535), 'usb: every request has its own id');
+
+    // a lost ACK: the same piece goes again and the board does not add it twice
+    port.requests.length = 0; port.dropAcks = 2;
+    const big = new Uint8Array(1000).map((_, i) => (i * 13 + 5) & 255);
+    ok((await dv.sendProject(H, big)).ok && Buffer.from(await dv.getProject(H)).equals(Buffer.from(big)), 'usb: a lost ACK is sent again and nothing is added twice');
+    ok(port.dropAcks === 0 && port.lines.filter((l) => / DATA /.test(l)).length > Math.ceil(big.length / 192) + 4, 'usb: the piece was really sent again');
+    // a bad crc on a read: asked again, the answer is right
+    port.badCrcOnce = true; const n0 = port.requests.length;
+    ok((await dv.getInfo(H)).fw === '0.6.0' && port.requests.length === n0 + 2, 'usb: a bad crc on a GET is asked for again, once');
+    port.dropPartOnce = true;
+    ok((await dv.getInfo(H)).fw === '0.6.0', 'usb: a lost piece of an answer is asked for again');
+    // a POST that may have run is never sent twice
+    await dv.setRun(H, false); port.requests.length = 0; port.badCrcOnce = true;
+    let e1 = null; try { await dv.setRun(H, true); } catch (e) { e1 = e; }
+    ok(e1 && e1.ran === true && port.requests.filter((q) => q.path === '/api/run').length === 1, 'usb: a POST whose answer was damaged is reported and not repeated');
+    ok((await dv.getInfo(H)).run === true, 'usb: and it did run, once');
+    // a board with older firmware says nothing to these lines, so the call ends in words
+    port.oldFirmware = true; let e2 = null; const t0 = Date.now();
+    try { await ul.request(port, 'GET', '/api/info', { timeout: 300 }); } catch (e) { e2 = e; }
+    ok(e2 && /did not answer/.test(e2.message) && Date.now() - t0 < 4000, 'usb: a board without the lines ends the request in "did not answer"');
+    const ui = await import('../editor/js/usbinfo.js');
+    await ul.release();
+    ok((await ui.usbInfo(port, 3000)).info.usbhttp === undefined, 'usb: the older info line still works (no usbhttp from old firmware)');
+    port.oldFirmware = false;
+    ok((await ui.usbInfo(port, 3000)).info.usbhttp === true, 'usb: the info line of a 0.6.0 board says usbhttp');
+
+    // unplugged, and plugged in again
+    await dv.getInfo(H);
+    port.unplug();
+    let e3 = null; try { await dv.getInfo(H); } catch (e) { e3 = e; }
+    ok(e3 && !(await sleep(10)), 'usb: an unplugged port fails the request');
+    const o0 = port.opens;
+    port.plug(); await sleep(1200);
+    ok((await dv.getInfo(H)).fw === '0.6.0' && port.opens === o0 + 1, 'usb: the port comes back and the next request opens it again');
+    let e4 = null; try { await dv.getInfo('usb:/dev/cu.gone'); } catch (e) { e4 = e; }
+    ok(e4 && /No USB port/.test(e4.message), 'usb: a port that is not there says so');
+
+    // the port: held while Online, let go after a few idle seconds otherwise, and let go for anything else that opens it
+    await sleep(1300); ul.hold(true);
+    await dv.getInfo(H); await sleep(400);
+    ok(port.isOpen && ul.holding(), 'usb: Online keeps the port open');
+    ul.hold(false); await sleep(400);
+    ok(!port.isOpen, 'usb: it is let go a moment after nothing holds it');
+    await dv.getInfo(H); await ul.release();
+    ok(!port.isOpen, 'usb: release() lets the port go at once');
+    const back = await ul.pause(); const o1 = port.opens;
+    let done = false; const pend = dv.getInfo(H).then((x) => { done = true; return x; });
+    await sleep(300);
+    ok(!done && !port.isOpen && port.opens === o1, 'usb: while paused a request waits and the port stays shut');
+    back();
+    ok((await pend).fw === '0.6.0' && done, 'usb: and goes through when the pause ends');
+    await sleep(400);
+
+    // nothing went to the WiFi address, and the WiFi mock never got a request
+    ok(!seen.some((u) => u.includes(WIFI)), 'usb: no request went to the WiFi address while USB was picked');
+    ok((await realFetch('http://' + WIFI + '/api/info').then((x) => x.json())).hasProgram === false, 'usb: the WiFi board was not touched');
+  } finally { globalThis.fetch = realFetch; await ul.release(); mk.kill(); wifi.kill(); }
+  // the editor: every call to the board goes through the one function that says where it goes
+  const appT = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8'), trT = fs.readFileSync(path.join(here, '../editor/js/trendui.js'), 'utf8');
+  ok(!/dev\.\w+\(project\.deviceHost/.test(appT) && !/dev\.\w+\([a-z]*\.?deviceHost/.test(trT), 'app: no call to the board uses the WiFi address directly');
+  ok((appT.match(/dev\.\w+\(curHost\(\)/g) || []).length > 15 && /host: \(\) => curHost\(\)/.test(appT), 'app: the calls use curHost(), which is usb:<port> when USB is picked');
+  ok(/const usb = !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\);/.test(appT) && !/dev\.setRun\(project\.deviceHost/.test(appT), 'app: Online mode no longer goes to WiFi when USB is picked');
+  ok(/Online over USB needs a newer espLadder\. The program stops during the update\./.test(appT) && /cancel: 'Not now'/.test(appT) && /The board on USB is not answering/.test(appT), 'app: the words for older firmware and for a board that stops answering');
+  ok(!/need a Download over WiFi/.test(appT), 'app: the Console no longer says the copy, forces and MQTT map need WiFi');
 }
 
 // ---- forces (editor/js/force.js, editor/js/vm.js applyForces, firmware lvm_apply_forces) ----

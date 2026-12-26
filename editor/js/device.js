@@ -1,16 +1,29 @@
 // HTTP client for the ESP32 runtime. Bodies are text/plain so browsers send simple requests (no preflight).
 import { toHex } from './package.js';
+import * as usblink from './usblink.js';
 
-async function req(host, path, opts = {}) {
+// A host written "usb:<port>" is the board on the USB cable (usblink.js); anything else is a WiFi address. Every function
+// below goes through call(), so all of them work over both.
+export const isUsb = (h) => typeof h === 'string' && h.startsWith('usb:');
+// One request: { ok, status, type, bytes }. opts is what fetch takes (method, headers, body) and timeout in ms.
+async function call(host, path, opts = {}) {
+  if (isUsb(host)) {
+    const { bytes, type } = await usblink.bodyBytes(opts.body, opts.headers);
+    const r = await usblink.request(host.slice(4), opts.method || 'GET', path, { type, body: bytes, timeout: Math.max(opts.timeout || 3000, 3000) });
+    return { ok: r.status >= 200 && r.status < 300, status: r.status, type: r.type, bytes: r.bytes };
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), opts.timeout || 3000);
   try {
-    const r = await fetch(`http://${host}${path}`, { ...opts, signal: ctl.signal });
-    return await r.json();
+    const { timeout, ...o } = opts;
+    const r = await fetch(`http://${host}${path}`, { ...o, signal: ctl.signal });
+    return { ok: r.ok, status: r.status, type: r.headers.get('content-type') || '', bytes: new Uint8Array(await r.arrayBuffer()) };
   } finally {
     clearTimeout(timer);
   }
 }
+const text = (r) => new TextDecoder().decode(r.bytes);
+async function req(host, path, opts = {}) { return JSON.parse(text(await call(host, path, opts))); }
 
 export const getInfo = (h) => req(h, '/api/info');
 export const getState = (h) => req(h, '/api/state', { timeout: 1500 });
@@ -40,12 +53,12 @@ export const setRun = (h, on) =>
 export const getMqtt = (h) => req(h, '/api/mqtt');
 // text is "key=value" lines: enabled host port user pass base retain interval (pass is left alone when omitted)
 export const setMqtt = (h, text) => req(h, '/api/mqtt', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text });
-export const getMqttTpl = async (h) => { const r = await fetch(`http://${h}/api/mqtttpl`); if (!r.ok) throw new Error('no template support'); return r.text(); };
+export const getMqttTpl = async (h) => { const r = await call(h, '/api/mqtttpl'); if (!r.ok) throw new Error('no template support'); return text(r); };
 export const setMqttTpl = (h, text) => req(h, '/api/mqtttpl', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text });
 export const setMqttMap = (h, text) => req(h, '/api/mqttmap', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text });
 // Forces (see editor/js/force.js). The board keeps them in LittleFS, so they survive a power cycle.
 // GET gives the same text back; it throws on firmware older than 0.2.15, which has no /api/force.
-export const getForces = async (h) => { const r = await fetch(`http://${h}/api/force`); if (!r.ok) throw new Error('no force support'); return r.text(); };
+export const getForces = async (h) => { const r = await call(h, '/api/force'); if (!r.ok) throw new Error('no force support'); return text(r); };
 export const setForces = (h, text) => req(h, '/api/force', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text });
 // One write into the data table, not kept: the program may change it again on the next scan. Body is "<slot> <value>".
 // The board refuses input and device slots. Needs firmware 0.2.25 (force.js SET_FW).
@@ -69,6 +82,7 @@ export function decodeTable(hex, dt) {
 
 // OTA: sends an app .bin (Blob) to the device as multipart. Resolves with the device reply, rejects with an Error.
 export function sendFirmware(host, blob, pw) {
+  if (isUsb(host)) return Promise.reject(new Error('Over the USB cable the firmware goes in with the USB upload, not this way'));
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', `http://${host}/api/ota` + (pw ? `?pw=${encodeURIComponent(pw)}` : ''));
@@ -105,14 +119,10 @@ export const trendGet = (h, from) => req(h, '/api/trend' + (from === undefined ?
 // The project copy the board keeps (firmware 0.2.20+, see projstore.js). getProject resolves with the stored bytes, or
 // null when the board has none. sendProject replies { ok, bytes, fsFree } or { ok:false, err } (too big, no room).
 export async function getProject(h) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 20000);
-  try {
-    const r = await fetch(`http://${h}/api/project`, { signal: ctl.signal });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`device answered ${r.status}`);
-    return new Uint8Array(await r.arrayBuffer());
-  } finally { clearTimeout(timer); }
+  const r = await call(h, '/api/project', { timeout: 20000 });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`device answered ${r.status}`);
+  return r.bytes;
 }
 // The editor page the board serves at / (firmware 0.2.24+). bytes is a gzip file; the board refuses anything else.
 export function sendEditor(h, bytes) {
