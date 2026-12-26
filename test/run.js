@@ -1295,7 +1295,7 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(fwv >= ui.USB_INFO_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that answers USB info');
     const app = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
     const menu = app.slice(app.indexOf('function openControllerMenu()'), app.indexOf('function openHelpMenu()'));
-    ok(!/label: 'Download'|label: 'Run'|label: 'Stop'|Check connection|Compact the data table/.test(menu) && /Restart controller\.\.\./.test(menu) && /Read program from controller\.\.\./.test(menu) && /Force list\.\.\./.test(menu) && /Controller Properties\.\.\./.test(menu), 'Controller menu: no Download, Run, Stop, Check connection or Compact; keeps restart, read back, forces and Controller Properties');
+    ok(!/label: 'Download'|label: 'Run'|label: 'Stop'|Check connection|Compact the data table/.test(menu) && /Restart controller\.\.\./.test(menu) && /Read program from controller\.\.\./.test(menu) && /Forces\.\.\./.test(menu) && /Controller Properties\.\.\./.test(menu), 'Controller menu: no Download, Run, Stop, Check connection or Compact; keeps restart, read back, forces and Controller Properties');
     ok(!/id="fwPort"/.test(app) && /function routeLabel/.test(app), 'one picker: the Firmware card has no Upload via of its own');
     ok(!/wifiDevs\.length === 1 \? wifiDevs\[0\]/.test(app), 'discovery never switches to another board on its own');
     const dl = app.slice(app.indexOf('async function downloadNow()'), app.indexOf('// On entering Online mode'));
@@ -3078,6 +3078,50 @@ if (gpp.status === 0) {
   ok(/"order": "rgb"/.test(sk) && /pulse out tag, about 1000 Hz/.test(sk) && /esp32-s3-devkitc-1/.test(sk) && /RO1/.test(sk) && !/RELAY1/.test(sk), 'the board skill has order, the buzzer warning, the generic PlatformIO board and RO1');
   ok(/three groups/i.test(rd('docs/setup-flow-design.md')) && /three groups/i.test(rd('docs/library-design.md')) && /order/.test(rd('docs/library-design.md')), 'the design docs describe the three groups of pins, the light rule and order');
   ok(/RO1 to RO8/.test(rd('TODO.md')) && /39/.test(rd('TODO.md')), 'the Waveshare list in TODO.md has the new names and the reset pin');
+}
+
+// ---- the Console clears its own errors (editor/js/conlog.js) and the small notes (ticket 6 of docs/usb-everywhere-tickets.md) ----
+{
+  const cl = await import('../editor/js/conlog.js');
+  const L = (level, msg, key) => ({ level, msg, key: key || '' });
+  let a = [];
+  a = cl.add(a, L('error', 'Build failed', 'download'));
+  a = cl.add(a, L('error', 'Upload failed', 'download'));
+  ok(a.length === 1 && a[0].msg === 'Upload failed', 'a new line with a key replaces the old line with that key');
+  a = cl.add(a, L('error', 'No answer', 'board'));
+  a = cl.add(a, L('info', 'Sent 10 bytes'));
+  a = cl.add(a, L('info', 'Sent 10 bytes'));
+  ok(a.length === 4, 'lines with no key are all kept');
+  ok(cl.errorCount(a) === 2 && cl.errorCount(a, 3) === 5, 'the count is the errors still there, plus the ones the program shows');
+  const before = JSON.stringify(a);
+  const b = cl.clear(a, 'download');
+  ok(JSON.stringify(a) === before, 'clear does not change the list it was given');
+  ok(b.length === 3 && !b.some((l) => l.key === 'download') && b.some((l) => l.key === 'board'), 'clear removes only the lines with that key');
+  ok(cl.clear(a, ['download', 'board']).length === 2, 'clear takes a list of keys');
+  ok(cl.clear(a, 'nothing').length === a.length && cl.clear(a, '').length === a.length, 'clearing a key nobody used, or an empty key, removes nothing');
+  let c = cl.add(cl.add([], L('error', 'IO1 is not answering', 'lib:IO1')), L('error', 'IO2 is not answering', 'lib:IO2'));
+  c = cl.clear(c, 'lib:IO1');
+  ok(c.length === 1 && c[0].msg.startsWith('IO2'), 'IO1 is back clears IO1 and not IO2');
+  let d = cl.add(cl.add([], L('error', 'Could not open the folder')), L('error', 'No answer', 'board'));
+  d = cl.settle(d);
+  ok(d[0].level === 'info' && d[0].msg === 'Could not open the folder', 'an error with no key becomes a plain grey line, its words kept');
+  ok(d[1].level === 'error' && cl.errorCount(d) === 1, 'an error with a key stays an error until it is cleared');
+  ok(cl.settle(cl.add([], L('warn', 'careful')))[0].level === 'warn', 'a warning stays a warning');
+  let m = []; for (let i = 0; i < 205; i++) m = cl.add(m, L('info', 'n' + i));
+  ok(m.length === 200 && m[0].msg === 'n5', 'the log keeps the last 200 lines');
+
+  const rd = (f) => fs.readFileSync(path.join(here, '..', f), 'utf8');
+  const app = rd('editor/js/app.js'), html = rd('editor/index.html'), css = rd('editor/style.css');
+  ok(/label: `Forces\.\.\.\$\{nForced/.test(app) && !/label: 'Force list\.\.\.'/.test(app) && !/label: 'Remove all forces'/.test(app) && !/label: `Forces enabled/.test(app), 'the Controller menu has one Forces entry');
+  ok(/id="forceOn"/.test(app) && /data-act="forceclear"/.test(app) && /Force list|forcepage/.test(app), 'the Forces page still has enabled, add and remove all');
+  ok(/<p class="muted small boardnote">A board is a definition/.test(html) && html.indexOf('boardnote') > html.indexOf('btnBoardSkill'), 'the board text is its own paragraph under the buttons');
+  const libs = app.slice(app.indexOf('function renderLibs()'), app.indexOf('async function libEnvOk'));
+  ok(!/libDir\(\)/.test(libs) && !/Open folder/.test(libs), 'the Library Manager page no longer shows the folder');
+  const prefs = app.slice(app.indexOf('function openPrefs()'), app.indexOf('// ---------- menu bar'));
+  ok(/Library folder/.test(prefs) && /Open folder/.test(prefs) && /libDir\(\)/.test(prefs), 'Preferences shows the library folder and Open folder');
+  ok(!/first build (can|takes)/i.test(app) && !/a few minutes/.test(app) && /The first download takes a little longer\./.test(app) && /first download takes a little longer/.test(rd('editor/js/start.js')), 'the first download wording is the same everywhere');
+  ok(/\.regtag \{[^}]*margin-left/.test(css), 'small labels get their gap from the styles');
+  ok(!/<\/b> <span class="regtag/.test(app + html), 'no label is spaced from its text by a typed space');
 }
 
 console.log(`${passes} passed, ${fails} failed`);

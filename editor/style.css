@@ -418,7 +418,9 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .fg[hidden] { display: none; }
 .fg > label, .fg > .lbl { font-size: 13px; }
 .fg input:not([type=checkbox]):not([type=radio]):not([type=file]), .fg select { width: 100%; max-width: 340px; box-sizing: border-box; }
-.fg .inl { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fg .inl { display: inline-flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.fg .inl code { flex-basis: 100%; overflow-wrap: anywhere; }
+#prefModal .dlbox { width: 92vw; max-width: 560px; }
 .fg .inl input[type=number] { width: 90px; max-width: 90px; }
 .btngrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 10px 0; max-width: 760px; }
 .dlbox .fg { grid-template-columns: 130px minmax(0, 1fr); }
@@ -663,8 +665,13 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .devbadge { background: #d9480f; color: #fff; font: 700 11px/1 system-ui, sans-serif; letter-spacing: .08em; padding: 4px 7px; border-radius: 4px; }
 
 /* shared registry (browse.js) */
-.regtag { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--on); color: var(--on); }
+/* a small label sits clear of whatever comes before it, whatever that is; nothing is spaced with a typed space */
+.regtag { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--on); color: var(--on); }
 .regtag.warn { border-color: var(--warn); color: var(--warn); }
+.regtag:first-child { margin-left: 0; }
+.regby { margin-left: 8px; }
+.boardnote { margin: 8px 0 0; }
+#boardNone { display: block; margin-top: 8px; }
 /* Tag properties popup */
 .tpform { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .tpform label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
