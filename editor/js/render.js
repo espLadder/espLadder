@@ -1,6 +1,6 @@
 // SVG renderer for ladder rungs. Pure string output, click handling is delegated in app.js
 // through data-act / data-path / data-seq / data-idx attributes.
-import { CONTACTS, COILS, TIMERS, tagByName, isBox, isOutputLike, CMP_SYM, MATH_SYM } from './model.js';
+import { CONTACTS, COILS, TIMERS, tagByName, parseRef, isBox, isOutputLike, CMP_SYM, MATH_SYM } from './model.js';
 import { resolveLib } from './libs.js';
 
 const RH = 70;     // row height
@@ -110,7 +110,7 @@ export function renderRung(project, ri, ctx) {
       if (letter) out.push(`<text class="coilletter ${cls(symOn)}" x="${cx}" y="${by + 4}" text-anchor="middle">${letter}</text>`);
     }
     const t = el.tag ? tagByName(project, el.tag) : null;
-    out.push(`<text class="tagname ${t ? '' : 'missing'}" x="${cx}" y="${oy + 16}" text-anchor="middle">${esc(el.tag || '?')}</text>`);
+    out.push(`<text class="tagname ${t || (el.tag && !parseRef(project, el.tag).error) ? '' : 'missing'}" x="${cx}" y="${oy + 16}" text-anchor="middle">${esc(el.tag || '?')}</text>`);
     const sub = t && t.pin !== null && t.pin !== undefined && t.pin !== '' ? `GPIO ${t.pin}` : '';
     if (sub) out.push(`<text class="addr" x="${cx}" y="${oy + RH - 7}" text-anchor="middle">${esc(sub)}</text>`);
     const selected = sel && sel.kind === 'el' && sel.path === key;

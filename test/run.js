@@ -3339,6 +3339,15 @@ if (gpp.status === 0) {
   ok(!/<\/b> <span class="regtag/.test(app + html), 'no label is spaced from its text by a typed space');
 }
 
+// ---- a timer bit on a contact is not drawn as a missing tag ----
+{
+  const { renderRung } = await import('../editor/js/render.js');
+  const p = emptyProject(null); p.tags = [{ name: 'T1', type: 'TIMER', kind: 'memory', preset: 100 }];
+  const draw = (tag) => { p.programs = [{ name: 'Main', mode: 'scan', intervalMs: 100, rungs: [{ comment: '', elements: [{ t: 'XIC', tag }] }] }]; p.rungs = p.programs[0].rungs; return renderRung(p, 0, {}); };
+  ok(!/tagname missing/.test(draw('T1.DN')) && !/tagname missing/.test(draw('T1.TT')), 'T1.DN and T1.TT on a contact are drawn as known tags');
+  ok(/tagname missing/.test(draw('T1.XX')) && /tagname missing/.test(draw('Nope')), 'an unknown bit or tag is still drawn as missing');
+}
+
 // ---- the board form (ticket 5) ----
 {
   const { formHtml, newBoardDef, idFromName, parseBoardText, boardText, errorKey, TEMPLATE_CHIPS } = await import('../editor/js/boardform.js');
