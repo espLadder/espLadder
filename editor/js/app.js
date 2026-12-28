@@ -1,4 +1,4 @@
-import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, presetValues, presetChanges, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW, TP_FW, INSTR_HINT, tpTagNames } from './model.js';
+import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, presetValues, presetChanges, ownOnsTags, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW, TP_FW, INSTR_HINT, tpTagNames } from './model.js';
 import { compileProject } from './compiler.js';
 import { parsePackage, crc32, OLD_PACKAGE } from './package.js';
 import { scan, createRuntime, initTable, applyForces } from './vm.js';
@@ -722,7 +722,9 @@ function pasteRungs() {
   else if (sel && sel.kind === 'el') at = +splitElPath(sel.path).seqPath.match(/^r(\d+)/)[1] + 1;
   else if (sel && sel.kind === 'slot') at = +sel.seq.match(/^r(\d+)/)[1] + 1;
   snap();
-  project.rungs.splice(at, 0, ...rungClip.map((x) => JSON.parse(JSON.stringify(x))));
+  const added = rungClip.map((x) => JSON.parse(JSON.stringify(x)));
+  project.rungs.splice(at, 0, ...added);
+  added.forEach((x) => ownOnsTags(project, x.elements));
   sel = { kind: 'rung', a: at, b: at + rungClip.length - 1 };
   changed();
 }
@@ -801,7 +803,8 @@ function insertInstr(type, tpl, quiet, opts = {}) {
     const el = tpl ? JSON.parse(JSON.stringify(tpl)) : { t: type };
     if (!tpl) for (const f of INSTR[type] || ['tag']) el[f] = '';
     seq.splice(sel.idx, 0, el);
-    sel = { kind: 'el', path, editField: quiet ? null : isBox(type) ? 'params' : 'tag' };
+    ownOnsTags(project, [el]);
+    sel = { kind: 'el', path, editField: quiet || type === 'ONS' ? null : isBox(type) ? 'params' : 'tag' };
   }
   changed();
 }

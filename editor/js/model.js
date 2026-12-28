@@ -343,6 +343,25 @@ export function newTag(project, kind, type = 'BOOL') {
   return t;
 }
 
+// A one shot remembers its last state in a tag of its own. Gives every ONS in els (just placed or pasted, already in the
+// project) a new Ons1, Ons2... tag when it has none, the tag does not exist, or another ONS uses it. Returns the new names.
+export function ownOnsTags(project, els) {
+  const all = [], mine = [], made = [];
+  const walk = (list, to) => list.forEach((el) => { if (el.t === 'BR') el.legs.forEach((l) => walk(l, to)); else if (el.t === 'ONS') to.push(el); });
+  for (const p of project.programs) for (const r of p.rungs) walk(r.elements, all);
+  walk(els, mine);
+  for (const el of mine) {
+    if (el.tag && tagByName(project, el.tag) && !all.some((o) => o !== el && o.tag === el.tag)) continue;
+    if (project.tags.length >= DT_SIZE) break;
+    let n = 1;
+    while (tagByName(project, `Ons${n}`)) n++;
+    el.tag = `Ons${n}`;
+    project.tags.push({ ...newTag(project, 'memory'), name: el.tag });
+    made.push(el.tag);
+  }
+  return made;
+}
+
 // Paths: rung seq = "r0", element = "r0.2", leg seq of a branch element = "r0.2.1"
 export function getSeq(project, seqPath) {
   const parts = seqPath.split('.');
