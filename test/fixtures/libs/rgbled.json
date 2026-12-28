@@ -1,0 +1,47 @@
+{
+ "id": "rgbled",
+ "name": "RGB light (WS2812)",
+ "version": "1.0.0",
+ "description": "One RGB light on a data pin, as 3 pins: red, green and blue. Each is on or off, or 0 to 100. For the light on a board that has one.",
+ "changes": [
+  {
+   "version": "1.0.0",
+   "notes": "First version: 3 pins, brightness, swap of red and green."
+  }
+ ],
+ "include": [
+  "pinlib.h"
+ ],
+ "deps": [],
+ "preamble": "// One RGB light (WS2812) on a data pin. Channel 0 is red, 1 green, 2 blue. A channel is on or off, or 0 to 100. A channel no tag uses is 0.\nclass RgbLedPins : public PinLib {\n public:\n  RgbLedPins(int pin, int swap, int bright) : pin_(pin), swap_(swap != 0), bright_(bright < 1 ? 1 : bright > 100 ? 100 : bright) { n = 3; }\n  bool writeOutputs(PinBus&) override {\n    int v[3] = { 0, 0, 0 };\n    for (int c = 0; c < 3; c++) {\n      int level = kind[c] == PIN_DOUT ? (val[c] ? 100 : 0) : kind[c] == PIN_POUT ? (val[c] < 0 ? 0 : val[c] > 100 ? 100 : val[c]) : 0;\n      v[c] = level * 255 * bright_ / 10000;\n    }\n    if (pin_ < 0) return true;\n    uint8_t r = (uint8_t)v[swap_ ? 1 : 0], g = (uint8_t)v[swap_ ? 0 : 1], b = (uint8_t)v[2];   // swapped: red and green change places\n#if ESP_ARDUINO_VERSION_MAJOR >= 3\n    rgbLedWrite(pin_, r, g, b);\n#else\n    neopixelWrite(pin_, r, g, b);\n#endif\n    return true;\n  }\n private:\n  int pin_;\n  bool swap_;\n  int bright_;\n};",
+ "type": "RgbLedPins",
+ "new": "new RgbLedPins(pin, swap, bright)",
+ "settings": [
+  {
+   "name": "pin",
+   "type": "pin",
+   "label": "Data pin"
+  },
+  {
+   "name": "swap",
+   "type": "bool",
+   "label": "Swap red and green",
+   "default": 0
+  },
+  {
+   "name": "bright",
+   "type": "int",
+   "label": "Brightness (%)",
+   "default": 20
+  }
+ ],
+ "pins": [
+  {
+   "count": 3,
+   "kinds": [
+    "output",
+    "pulseOut"
+   ]
+  }
+ ]
+}

@@ -165,8 +165,14 @@ struct WireBus : PinBus {
   }
 };
 static WireBus wireBus[2];
+struct NoBus : PinBus {   // for a library with no wires (the RGB light): every transfer does nothing and fails, the library does not use it
+  bool write(uint8_t, const uint8_t*, uint8_t) override { return false; }
+  bool read(uint8_t, int, uint8_t*, uint8_t) override { return false; }
+};
+static NoBus noBus;
 static PinBus* busFor(const PinWiring& w) {  // the bus a library is wired to: the same two wires are one bus, started when first asked for
-  if (w.sda < 0 || w.scl < 0) return nullptr;
+  if (w.sda < 0 && w.scl < 0 && w.sck < 0 && w.miso < 0 && w.mosi < 0 && w.cs < 0) return &noBus;   // no wire roles at all: nothing to start
+  if (w.sda < 0 || w.scl < 0) return nullptr;   // SPI has no bus yet
   for (int i = 0; i < PIN_BUSES; i++) if (wireBus[i].sda == w.sda && wireBus[i].scl == w.scl) { wireBus[i].used = true; return &wireBus[i]; }
   for (int i = 0; i < PIN_BUSES; i++) if (!wireBus[i].used) {   // a free bus: start it on these wires
     WireBus& b = wireBus[i];
@@ -1456,6 +1462,7 @@ static void statusLed() {
   last = millis();
   if (progValid) for (int i = 0; i < prog.nOut; i++) if (prog.out[i].source == LVM_SRC_BOARD && prog.out[i].number == pin) { lastKey = -1; return; }
   if (progValid && aio_uses_pin(&prog, pin)) { lastKey = -1; return; }
+  if (progValid && lvm_lib_uses_pin(pin)) { lastKey = -1; return; }   // a library holds the pin in a setting
   bool blink = (millis() / 500) & 1;
   int key = !progValid ? 0 : running ? ((forcesOn && nForces) ? 3 : 1) : (blink ? 2 : 4);
   if (key == lastKey) return;
@@ -1465,10 +1472,15 @@ static void statusLed() {
   digitalWrite(pin, (key == 1 || key == 3 || key == 2) ? HIGH : LOW);
 #else
   static const uint8_t rgb[5][3] = { { 0, 0, 8 }, { 0, 24, 0 }, { 24, 12, 0 }, { 24, 0, 0 }, { 0, 0, 0 } };
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
-  rgbLedWrite(pin, rgb[key][0], rgb[key][1], rgb[key][2]);
+#ifdef STATUS_RGB_ORDER_RGB
+  const int cr = 1, cg = 0;   // the board's light has red and green the other way round: swap the arguments
 #else
-  neopixelWrite(pin, rgb[key][0], rgb[key][1], rgb[key][2]);
+  const int cr = 0, cg = 1;
+#endif
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  rgbLedWrite(pin, rgb[key][cr], rgb[key][cg], rgb[key][2]);
+#else
+  neopixelWrite(pin, rgb[key][cr], rgb[key][cg], rgb[key][2]);
 #endif
 #endif
 }

@@ -37,17 +37,19 @@ The app already looks like an app (own window, styled dialogs, real menu bar). W
 - **No built-in boards.** `editor/boards.json` goes, and so do the per-board `[env:...]` sections in `firmware/platformio.ini`; only the shared `[env]` base stays. The owner moves the old built-in boards into the GitHub registry by hand. Do not add them to `registry/`.
 - **First start with no board:** the picker says "No board yet", with Add board... and Browse shared boards... right there. Editing and Simulate work; Download (and Run/Stop) are disabled until a board is picked.
 - **Board definition features, all optional:**
-  - pins and reserved pins (with the reason), as today
-  - friendly names (DI1, RELAY3) that show in the tag picker
+  - pins and reserved pins (with the reason), in three groups (below)
+  - friendly names (DI1, RO3) that show in the tag picker
   - inverted inputs and outputs (active low)
   - pull-up per pin
   - ~~I2C expander I/O~~ replaced: expander chips are libraries that supply pins (docs/library-design.md, Pins from a library)
   - network: WiFi and/or Ethernet (W5500, LAN8720). **None unless listed.** The app never guesses from the chip. If a definition lists no network, the app says so plainly ("This board's definition lists no network").
-  - status LED: a plain pin or an RGB LED on one data pin (WS2812)
+  - status LED: a plain pin or an RGB LED on one data pin (WS2812), with `"order": "rgb"` when the light has red and green swapped
   - OLED display
   - battery sense: ADC pin, optional enable pin, divider ratio (replaces the Heltec V3 `#ifdef BOARD_HELTEC_V3` code in `firmware/src/main.cpp`)
   - build settings: the `pio` block (PlatformIO board, flags, extra lines). Every board carries its own.
   - required libraries (`requires`), as today, for anything outside this list
+- **Three groups of pins.** Every GPIO is in one of three groups, and the definition names no chips. A pin an espLadder feature uses (Ethernet, I2C wires, RGB light, battery) is written once, in the feature: the app works out what it blocks, and it is in neither `pins` nor `reserved`. A pin that would break the board (flash, PSRAM, USB, UART0) is `reserved`. Everything else is in `pins`, with a `name` and a short `warn` when a part is wired to it (RS485, a clock interrupt, a card slot). A library may use the board's I2C wires for the setting with that role, and the RGB light's pin; a tag may not.
+- **The light is espLadder's until the program uses its pin.** Green running, amber stopped, red with forces on, dim blue with no program. As soon as a tag or a library setting uses the pin, espLadder leaves it alone; the colors come back when the program stops using it. No setting.
 - An expander wired onto an ordinary board is a library the user adds; it needs no board definition of its own (docs/library-design.md, Pins from a library).
 - **Edit board... works on every board.** Saving offers **This project only** (default: a one-off kept inside the project file, the board list on this computer is untouched) or **Save as a new board** (kept on this computer, shows in the board list, can go to the registry later).
 - **No compatibility handling** for board definitions written before these fields existed. One without a network has no network; the owner edits and reprograms.

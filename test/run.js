@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
-import { checkBoard, boardHeader, boardIni } from '../editor/js/boardcheck.js';
+import { checkBoard, boardHeader, boardIni, boardSource } from '../editor/js/boardcheck.js';
 import { compileProject } from '../editor/js/compiler.js';
 import { buildPackage, parsePackage, toHex, crc32 } from '../editor/js/package.js';
 import { scan, createRuntime, initTable } from '../editor/js/vm.js';
@@ -2389,6 +2389,10 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(unmetRequires(proj, board).length === 2, 'nothing added: both are unmet');
   proj.libs.push({ name: 'relays2', id: 'tca9554', settings: { address: 33 } });
   ok(unmetRequires(proj, board).length === 1 && unmetRequires(proj, board)[0].id === 'io_x', 'any instance of the library counts, whatever its name or settings');
+  const needs = (p) => compileProject(p, board).warnings.filter((w) => /needs the library/.test(w.msg)).map((w) => w.msg);
+  const np = emptyProject(board);
+  ok(needs(np).length === 2 && /needs the library tca9554\./.test(needs(np)[0]), 'a library the board needs and the project lacks is a warning');
+  ok(compileProject(np, board).ok, 'and it does not stop the program');
   ok(unmetRequires({ libs: [] }, { requires: [] }).length === 0 && unmetRequires({}, {}).length === 0, 'no requires, nothing unmet');
 
   const reqs = [{ id: 'tca9554', version: '1.0.0' }, { id: 'old', version: '2.0.0' }, { id: 'gone' }, { id: 'pulled' }, { id: 'pulse' }];  // pulse: no longer built in
@@ -2441,6 +2445,8 @@ function crossCheck(name, proj, vectors, hooks) {
   const back = ls.readLibrary(dir, 'exio');
   ok(back && back.data.version === '1.2.0' && back.review.length === 0, 'store: a saved library reads back whole');
   ls.saveLibrary(dir, mk({ version: '1.3.0' }));
+  const pinsOnly = { ...JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8')), functions: [] };   // as the app holds it once it is added
+  ok(ls.saveLibrary(path.join(dir, 'pins'), pinsOnly).id === 'tca9554' && ls.readLibrary(path.join(dir, 'pins'), 'tca9554'), 'store: a library that only supplies pins is saved and read back');
   ok(ls.listLibraries(dir).length === 1 && ls.listLibraries(dir)[0].version === '1.3.0', 'store: saving again replaces the copy');
   const throws = (f) => { try { f(); return false; } catch { return true; } };
   ok(throws(() => ls.saveLibrary(dir, mk({ id: '../evil' }))) && throws(() => ls.saveLibrary(dir, { id: 'x1', name: 'x' })), 'store: a path like id and a bad manifest are refused');
@@ -2706,12 +2712,13 @@ if (gpp.status === 0) {
 // ---- the Waveshare ESP32-S3-POE-ETH-8DI-8RO board, written by an AI from the board skill (ticket 11) ----
 {
   const { requiredSettings } = await import('../editor/js/requires.js');
+  const { pinBlock } = await import('../editor/js/boardcheck.js');
   const def = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'));
   const ck = checkBoard(def);
   ok(ck.errors.length === 0, 'the Waveshare board definition is accepted: ' + ck.errors.join('; '));
   const wb = ck.board;
   const req = wb.requires[0];
-  ok(req.id === 'tca9554' && req.pins.length === 8 && req.pins.every((p, i) => p.ch === i && p.number === 101 + i && p.name === 'RELAY' + (i + 1)), 'its relays are tca9554 pins 101 to 108 named RELAY1 to RELAY8');
+  ok(req.id === 'tca9554' && req.pins.length === 8 && req.pins.every((p, i) => p.ch === i && p.number === 101 + i && p.name === 'RO' + (i + 1)), 'its relays are tca9554 pins 101 to 108 named RO1 to RO8');
   const man = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
   const st = requiredSettings(man, req, wb);
   ok(st.sda === 42 && st.scl === 41 && st.addr === 32, 'the chip is wired to SDA 42, SCL 41 and address 32 from the board');
@@ -2720,7 +2727,15 @@ if (gpp.status === 0) {
   pr.libs = [{ id: 'tca9554', name: 'IO1', needBy: wb.id, settings: st, pins: req.pins.map((p) => ({ ch: p.ch, number: p.number, name: p.name })) }];
   pr.tags.push({ name: 'Relay1', type: 'BOOL', kind: 'output', desc: '', pin: 101, pull: 'none', invert: false });
   const cr = compileProject(pr, wb);
-  ok(cr.ok, 'a program with a tag on RELAY1 compiles for the Waveshare board: ' + JSON.stringify(cr.errors));
+  ok(cr.ok, 'a program with a tag on RO1 compiles for the Waveshare board: ' + JSON.stringify(cr.errors));
+  // the three groups of pins: the pins of a feature are written once, in the feature (board pins and light ticket, part 4)
+  const featurePins = [12, 13, 14, 15, 16, 39, 38, 41, 42];
+  ok(featurePins.every((n) => !def.reserved.some((r) => r.pin === n) && !def.pins.some((p) => p.pin === n)), 'the Waveshare board writes its Ethernet, RGB light and I2C pins once, in the feature, and in neither pins nor reserved');
+  const pn = (n) => def.pins.find((p) => p.pin === n);
+  ok(pn(17)?.name === 'RS485_TX' && pn(18)?.name === 'RS485_RX' && /RS485/.test(pn(17).warn) && pn(40)?.name === 'RTC_INT' && /clock chip/.test(pn(40).warn) && [17, 18, 40].every((n) => pn(n).caps === 'io'), 'RS485 and the clock interrupt are usable pins with a warning');
+  ok(!def.reserved.some((r) => [17, 18, 40].includes(r.pin)) && wb.led.order === 'rgb' && /#define STATUS_RGB_ORDER_RGB 1/.test(boardHeader(wb)), 'the light has red and green swapped');
+  ok(/pulse out tag, about 1000 Hz/.test(pn(46).warn) && /strap/i.test(pn(46).warn), 'the buzzer says it needs a pulse out tag and is a boot strap');
+  ok(pinBlock(wb, 12).why === 'Ethernet' && pinBlock(wb, 39).why === 'Ethernet' && pinBlock(wb, 42).role === 'sda', 'the app works out the blocked pins from the features');
 }
 
 // ---- shared wires and wiring errors (ticket 9) ----
@@ -2842,6 +2857,142 @@ if (gpp.status === 0) {
   const bd2 = JSON.parse(JSON.stringify(bd)); bd2.requires[0].pins[1].number = 101;
   const cb2 = checkBoard(bd2);
   ok(cb2.errors.length > 0, 'a board with the same pin number twice is refused');
+}
+
+// ---- three groups of pins (board pins and light ticket, part 1) ----
+{
+  const { pinBlock } = await import('../editor/js/boardcheck.js');
+  const { requiredSettings } = await import('../editor/js/requires.js');
+  const wdef = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'));
+  const tca = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/tca9554.json'), 'utf8'));
+  const ads = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/ads1115.json'), 'utf8'));
+  const rawBoards = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const sens = { id: 'sens', name: 'Sensor', version: '1.0.0', include: [], preamble: 'struct Sens { Sens(int p) {} };', type: 'Sens', new: 'new Sens(pin)', settings: [{ name: 'pin', type: 'pin', label: 'Data pin' }], functions: [{ id: 'read', name: 'SENS_READ', label: 'Read', args: [], ret: 'int', expr: '0' }] };
+  const mkw = (def, adsSet, tagPin, extraLib) => {
+    const b = checkBoard(def).board;
+    const req = b.requires[0];
+    const pr = newProject(b);
+    pr.manifests = { tca9554: tca, ads1115: ads, sens };
+    pr.libs = [{ id: 'tca9554', name: 'IO1', needBy: b.id, settings: requiredSettings(tca, req, b), pins: req.pins.map((p) => ({ ch: p.ch, number: p.number, name: p.name })) }];
+    if (adsSet) pr.libs.push({ id: 'ads1115', name: 'AI1', settings: adsSet, pins: [0, 1, 2, 3].map((i) => ({ ch: i, number: 200 + i, name: 'AIN' + i })) });
+    if (extraLib) pr.libs.push(extraLib);
+    pr.programs[0].rungs = [];
+    pr.tags = tagPin === null ? [] : [{ name: 'T', type: 'BOOL', kind: 'input', pin: tagPin, pull: 'none', invert: false }];
+    return { b, res: compileProject(pr, b) };
+  };
+  const adsOn = { sda: 42, scl: 41, addr: 72 };
+  const noRes = JSON.parse(JSON.stringify(wdef)); noRes.reserved = noRes.reserved.filter((r) => r.pin !== 41 && r.pin !== 42);
+  const withRes = JSON.parse(JSON.stringify(noRes)); withRes.reserved.push({ pin: 41, why: 'I2C SCL' }, { pin: 42, why: 'I2C SDA' });
+  ok(withRes.reserved.some((r) => r.pin === 42) && !noRes.reserved.some((r) => r.pin === 42), 'the test has a board with and one without 41 and 42 under reserved');
+  for (const [lbl, d] of [['with', withRes], ['without', noRes]]) {
+    const r = mkw(d, adsOn, null).res;
+    ok(r.ok, `a second I2C chip on the board's own wires compiles ${lbl} 41/42 under reserved: ` + JSON.stringify(r.errors));
+  }
+  const sw = mkw(noRes, { sda: 41, scl: 42, addr: 72 }, null).res;
+  ok(!sw.ok && sw.errors.some((e) => /GPIO 41 \(AI1\.sda\) is reserved: I2C SCL/.test(e.msg)), 'SDA on the SCL wire is refused: ' + JSON.stringify(sw.errors));
+  const nr = mkw(noRes, null, null, { id: 'sens', name: 'S1', settings: { pin: 42 }, pins: [] }).res;
+  ok(!nr.ok && nr.errors.some((e) => /GPIO 42 \(S1\.pin\) is reserved: I2C SDA/.test(e.msg)), 'a pin setting with no role on an I2C wire is refused: ' + JSON.stringify(nr.errors));
+  const te = mkw(noRes, null, 16).res;
+  ok(!te.ok && te.errors.some((e) => /GPIO 16 \(T\) is reserved: Ethernet/.test(e.msg)), 'a tag on an Ethernet pin is refused with the reason: ' + JSON.stringify(te.errors));
+  const ti = mkw(noRes, null, 42).res;
+  ok(!ti.ok && ti.errors.some((e) => /GPIO 42 \(T\) is reserved: I2C SDA/.test(e.msg)), 'a tag on an I2C wire is refused with the reason: ' + JSON.stringify(ti.errors));
+  const tr = mkw(noRes, null, 38).res;
+  ok(!tr.ok && tr.errors.some((e) => /GPIO 38 \(T\) is reserved: RGB light.*library/.test(e.msg)), 'a tag on the RGB light pin says it needs a library: ' + JSON.stringify(tr.errors));
+  const lr = mkw(noRes, null, null, { id: 'sens', name: 'S1', settings: { pin: 38 }, pins: [] }).res;
+  ok(lr.ok, 'a library pin setting may use the RGB light pin: ' + JSON.stringify(lr.errors));
+  const bd = checkBoard(noRes).board;
+  ok(pinBlock(bd, 16).why === 'Ethernet' && pinBlock(bd, 42).role === 'sda' && pinBlock(bd, 41).role === 'scl' && pinBlock(bd, 38).rgb === true, 'pinBlock says what blocks a pin, from the features');
+  ok(pinBlock(bd, 19).why === 'USB D-' && pinBlock(bd, 4) === null, 'pinBlock gives the reserved reason, and null for a free pin');
+  const lan = checkBoard({ ...rawBoards.find((b) => b.id === 'esp32_devkit_v1'), network: ['ethernet'], ethernet: { chip: 'lan8720', mdc: 23, mdio: 18, power: 12, clock: 'gpio17_out' }, pins: [{ pin: 4, caps: 'io' }], reserved: [], led: undefined });
+  ok(lan.errors.length === 0 && pinBlock(lan.board, 12).why === 'Ethernet' && pinBlock(lan.board, 23).why === 'Ethernet', 'pinBlock covers the lan8720 pins, power included: ' + lan.errors.join('; '));
+  const batt = checkBoard({ ...rawBoards.find((b) => b.id === 'esp32_s3_devkitc_1'), battery: { pin: 1, ratio: 2, enable: 37, enableLevel: 0 } });
+  ok(batt.errors.length === 0 && pinBlock(batt.board, 37).why === 'Battery' && pinBlock(batt.board, 1) === null, 'pinBlock covers the battery pins, a battery pin listed in pins stays usable: ' + batt.errors.join('; '));
+  const appSrc1 = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8'), viewSrc1 = fs.readFileSync(path.join(here, '..', 'editor/js/libview.js'), 'utf8');
+  ok(/'I2C SDA'/.test(appSrc1) && /label: 'RGB light'/.test(appSrc1) && /libPinOptions\(libPinDefault\(st\), '', st\)/.test(appSrc1) && /pinOptions\(v \?\? null, `\$\{inst\.name\}\.\$\{s\.name\}`, s\)/.test(viewSrc1), 'the add form and the library page offer the I2C wires and the RGB light to the settings that may use them, and the form starts on the I2C wires');
+}
+
+// ---- the status light is espLadder's until a program uses its pin (board pins and light ticket, part 2) ----
+{
+  const rawBoards = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards;
+  const base = rawBoards.find((b) => b.id === 'esp32_s3_devkitc_1');
+  const rgbBoard = (led) => checkBoard({ ...base, led });
+  const grb = rgbBoard({ pin: 38, type: 'rgb' }), rg = rgbBoard({ pin: 38, type: 'rgb', order: 'rgb' }), g2 = rgbBoard({ pin: 38, type: 'rgb', order: 'grb' });
+  ok(grb.errors.length === 0 && !('order' in grb.board.led) && !/STATUS_RGB_ORDER/.test(boardHeader(grb.board)), 'no led order is the normal one: nothing kept, no define');
+  ok(g2.errors.length === 0 && !('order' in g2.board.led) && !/STATUS_RGB_ORDER/.test(boardHeader(g2.board)), 'order grb is the same as leaving it out');
+  ok(rg.errors.length === 0 && rg.board.led.order === 'rgb' && /#define STATUS_RGB_ORDER_RGB 1/.test(boardHeader(rg.board)) && /STATUS_RGB_PIN 38/.test(boardHeader(rg.board)), 'order rgb is kept in the cleaned board and written to the header');
+  ok(rgbBoard({ pin: 38, type: 'rgb', order: 'bgr' }).errors.some((e) => /"led.order"/.test(e)) && rgbBoard({ pin: 38, type: 'rgb', order: 5 }).errors.length > 0, 'any other order is an error');
+  ok(checkBoard({ ...base, led: { pin: 2, type: 'plain', order: 'rgb' } }).errors.some((e) => /"led.order"/.test(e)), 'an order on a plain LED is an error');
+  const again = checkBoard(boardSource(rg.board));
+  ok(again.errors.length === 0 && again.board.led.order === 'rgb', 'the cleaned board with an order is valid when checked again');
+  const fw = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(/lvm_lib_uses_pin\(pin\)/.test(fw) && /STATUS_RGB_ORDER_RGB/.test(fw), 'the firmware status light gives way to a library pin, and swaps red and green for order rgb');
+  // the generated glue says which pins its libraries hold
+  const { generateGlue } = await import('../editor/js/libgen.js');
+  const { manifestHash } = await import('../editor/js/libs.js');
+  const sens = { id: 'sens', name: 'Sensor', version: '1.0.0', include: [], preamble: 'struct Sens { Sens(int a, int b) {} };', type: 'Sens', new: 'new Sens(pin, other)', settings: [{ name: 'pin', type: 'pin' }, { name: 'other', type: 'pin' }, { name: 'rate', type: 'int', default: 3 }], functions: [{ id: 'read', name: 'SENS_READ', label: 'Read', args: [], ret: 'int', expr: '0' }] };
+  const pr = newProject(v3); pr.manifests = { sens }; pr.libs = [{ name: 'S1', id: 'sens', settings: { pin: 38, other: 5, rate: 3 } }];
+  const g = generateGlue(pr);
+  ok(/bool lvm_lib_uses_pin\(int/.test(g.cpp), 'the generated glue has lvm_lib_uses_pin');
+  ok(/lvm_lib_uses_pin/.test(fs.readFileSync(path.join(here, '../firmware/src/pinlib.h'), 'utf8')) && /lvm_lib_uses_pin/.test(fs.readFileSync(path.join(here, '../firmware/glue-example/lib_glue.cpp'), 'utf8')), 'pinlib.h declares it and the example glue has it');
+  if (gpp.status === 0) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gluepin-'));
+    fs.writeFileSync(path.join(d, 'lib_glue.cpp'), g.cpp);
+    const exe = path.join(d, 'gluepin_host');
+    const b = spawnSync('g++', ['-O1', '-Wall', '-Wextra', '-I', path.join(here, 'stubs'), '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'gluepin_host.cpp'), path.join(d, 'lib_glue.cpp'), path.join(here, '../firmware/src/ladder_vm.cpp')], { encoding: 'utf8' });
+    ok(b.status === 0, 'the glue with lvm_lib_uses_pin compiles: ' + b.stderr.slice(0, 600));
+    if (b.status === 0) {
+      const out = spawnSync(exe, ['0x' + (manifestHash(sens) >>> 0).toString(16), 'sens', '38', '5'], { encoding: 'utf8' }).stdout;
+      const line = (k) => out.split('\n').find((l) => l.startsWith(k)) || '';
+      ok(line('before:') === 'before: 0' && line('attach:') === 'attach: 0', 'no library, no pin: ' + out);
+      ok(line('used:') === 'used: 1' && line('other:') === 'other: 0' && line('second setting:') === 'second setting: 1', 'true for a pin a setting holds, false for another');
+      ok(line('unset:') === 'unset: 0 0 0', 'an unset pin (-1) and a pin out of range are not used');
+      ok(line('after detach:') === 'after detach: 0 0', 'false after detach');
+    }
+  }
+}
+
+// ---- a library for the RGB light (board pins and light ticket, part 3) ----
+{
+  const { checkManifest } = await import('../editor/js/libs.js');
+  const rgb = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/libs/rgbled.json'), 'utf8'));
+  ok(checkManifest(rgb).length === 0, 'the RGB light library passes checkManifest: ' + checkManifest(rgb).join('; '));
+  ok(rgb.pins.length === 1 && rgb.pins[0].count === 3 && rgb.pins[0].kinds.join() === 'output,pulseOut', 'it supplies 3 pins, each on or off or 0 to 100');
+  ok(rgb.settings.map((x) => x.name + ':' + x.type + ':' + (x.role || '')).join() === 'pin:pin:,swap:bool:,bright:int:' && rgb.settings[2].default === 20 && rgb.settings[1].default === 0, 'its settings are the data pin with no role, the swap (off) and the brightness (20)');
+  const mainSrc = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(/struct NoBus : PinBus/.test(mainSrc) && /return &noBus/.test(mainSrc), 'a library with no wire roles gets a bus that does nothing');
+  if (gpp.status === 0) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rgbled-'));
+    fs.writeFileSync(path.join(d, 'rgbled_pins.h'), rgb.include.map((h) => `#include "${h}"`).join('\n') + '\n' + rgb.preamble + '\n');
+    const exe = path.join(d, 'rgbled_host');
+    const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', d, '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'rgbled_host.cpp')], { encoding: 'utf8' });
+    ok(b.status === 0 && !b.stderr, 'the RGB light library compiles without warnings: ' + b.stderr.slice(0, 600));
+    if (b.status === 0) {
+      const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout;
+      const part = (h) => out.split('-- ' + h + '\n')[1].split('\n--')[0].trim().split('\n');
+      // off at start (written before it is enabled), the colour, nothing when unchanged, a refresh after a second, off at stop
+      ok(part('off at start, then all on at the default brightness').join('|') === 'rgb 38 0 0 0|rgb 38 51 51 51|rgb 38 51 51 51|rgb 38 0 0 0', 'off at start, 20% brightness is 51, refreshed after a second and not before, off at stop: ' + part('off at start, then all on at the default brightness').join('|'));
+      ok(part('full brightness, red on, green half, blue off').join('|') === 'rgb 38 0 0 0|rgb 38 255 127 0|rgb 38 255 127 0|rgb 38 0 0 0', 'on is full, 50 is half');
+      ok(part('swap red and green')[1] === 'rgb 38 0 255 0', 'swap puts red on the green place: ' + part('swap red and green')[1]);
+      ok(part('brightness 0 is held to 1')[1] === 'rgb 38 2 2 2' && part('brightness 500 is held to 100')[1] === 'rgb 38 255 255 255', 'brightness is held to 1 to 100');
+      ok(part('a pulse out over 100 is held to 100')[1] === 'rgb 38 0 255 0', 'a pulse out is held to 0 to 100');
+      ok(!/rgb -1/.test(out) && /-- a pin that is not set writes nothing\n-- /.test(out), 'a pin that is not set writes nothing');
+      ok(part('a channel no tag uses is 0').join('|').endsWith('rgb 9 0 255 0'), 'a channel no tag uses is 0: ' + part('a channel no tag uses is 0').join('|'));
+    }
+  }
+}
+
+// ---- the skills and the docs (board pins and light ticket, part 4) ----
+{
+  const { SKILLS } = await import('../editor/js/skilltext.js');
+  const rd = (f) => fs.readFileSync(path.join(here, '..', f), 'utf8');
+  const sk = rd('skills/espladder-board-definition/SKILL.md');
+  ok(SKILLS.every((x) => x.text === rd(`skills/${x.id}/SKILL.md`)), 'the skill text in the editor is the same as the skill files (node tools/make_skilltext.mjs)');
+  const all = [...fs.readdirSync(path.join(here, '../skills')).map((d) => rd(`skills/${d}/SKILL.md`)), ...fs.readdirSync(path.join(here, '../docs')).filter((f) => f.endsWith('.md') && f !== 'board-pins-and-light-ticket.md').map((f) => rd(`docs/${f}`)), rd('TODO.md'), rd('editor/js/app.js')];
+  ok(all.every((t) => !/Copy ID(?! and version)/.test(t)), 'the button is called Copy ID and version everywhere');
+  ok(/Copy ID and version/.test(sk) && !/Reserve any GPIO a library uses/.test(sk), 'the board skill names the button and no longer says to reserve every GPIO a library uses');
+  ok(/"order": "rgb"/.test(sk) && /pulse out tag, about 1000 Hz/.test(sk) && /esp32-s3-devkitc-1/.test(sk) && /RO1/.test(sk) && !/RELAY1/.test(sk), 'the board skill has order, the buzzer warning, the generic PlatformIO board and RO1');
+  ok(/three groups/i.test(rd('docs/setup-flow-design.md')) && /three groups/i.test(rd('docs/library-design.md')) && /order/.test(rd('docs/library-design.md')), 'the design docs describe the three groups of pins, the light rule and order');
+  ok(/RO1 to RO8/.test(rd('TODO.md')) && /39/.test(rd('TODO.md')), 'the Waveshare list in TODO.md has the new names and the reset pin');
 }
 
 console.log(`${passes} passed, ${fails} failed`);

@@ -151,7 +151,7 @@ export function checkManifest(m) {
     if (typeof m.type !== 'string' || !m.type.trim()) bad.push('a library with pins needs "type" (the C++ class name)');
   } else if (m.scan !== undefined) bad.push('scan only belongs in a library with pins');
   if (sn.size > 8) bad.push('at most 8 settings');
-  if (pinsLib && m.functions === undefined) return bad;
+  if (pinsLib && (m.functions === undefined || (Array.isArray(m.functions) && !m.functions.length))) return bad;   // the app fills in an empty list
   if (!Array.isArray(m.functions) || !m.functions.length) { bad.push('functions is empty'); return bad; }
   const ids = new Set(), names = new Set();
   for (const f of m.functions) {

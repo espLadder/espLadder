@@ -144,7 +144,7 @@ function initModals() {
 // A question with its own styled dialog, instead of the browser's confirm() and prompt() boxes. Resolves true or
 // false for a confirmation, the typed text (or null) when `input` is given. A destructive question starts on
 // Cancel, so Enter alone never does the damage. Escape and a click outside both cancel.
-// extra: { label, run } adds a button that runs something and leaves the dialog open (the About box uses it for Copy ID).
+// extra: { label, run } adds a button that runs something and leaves the dialog open (the About box uses it for Copy ID and version).
 function askDialog({ title, text = '', input = null, ok = 'OK', cancel = 'Cancel', danger = false, wide = false, extra = null }) {
   return new Promise((resolve) => {
     const m = $('#askModal');
@@ -1691,14 +1691,30 @@ function pinOptions(cur, kind, self) {
   const gone = has && !known ? `<option value="${+cur}" selected>${+cur} (no longer available)</option>` : '';
   return `<option value="">no pin (virtual)</option>` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('') + libOpts + gone;
 }
-// The pin picker of a library pin setting: GPIO pins of the board only. A pin the setting holds that is not in the board's list
-// (a board's own library on a reserved pin, or a default from the library) stays listed so the picker shows the truth.
-function libPinOptions(cur, who) {
+// The pin picker of a library pin setting: GPIO pins of the board, and the feature pins this setting may use (the board's I2C wire of
+// its role, the RGB light for a pin with no role). A pin the setting holds that is not in the list (a board's own library on a
+// reserved pin, or a default from the library) stays listed so the picker shows the truth.
+function libFeaturePins(setting) {
+  const b = board(), out = [];
+  if (setting?.role === 'sda' && b.i2c) out.push({ pin: b.i2c.sda, label: 'I2C SDA' });
+  if (setting?.role === 'scl' && b.i2c) out.push({ pin: b.i2c.scl, label: 'I2C SCL' });
+  if (!setting?.role && b.led && typeof b.led === 'object') out.push({ pin: b.led.pin, label: 'RGB light' });
+  return out;
+}
+function libPinOptions(cur, who, setting) {
   const pins = board().pins;
   const users = pinUsers(who);
+  const feat = libFeaturePins(setting).filter((f) => !pins.some((p) => p.pin === f.pin));
   const has = cur !== null && cur !== undefined && cur !== '' && +cur >= 0;
-  const extra = has && !pins.some((p) => p.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
-  return `<option value="" ${has ? '' : 'selected'}>not set</option>${extra}` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
+  const extra = has && !pins.some((p) => p.pin === +cur) && !feat.some((f) => f.pin === +cur) ? `<option value="${+cur}" selected>GPIO ${+cur} (not in this board's pin list)</option>` : '';
+  const fopts = feat.map((f) => `<option value="${f.pin}" ${has && +cur === f.pin ? 'selected' : ''}>${f.label} (GPIO ${f.pin})${users.get(f.pin) ? (f.label.startsWith('I2C') ? ` [shared with ${esc(users.get(f.pin).split('.')[0])}]` : ` [used by ${esc(users.get(f.pin))}]`) : ''}</option>`).join('');
+  return `<option value="" ${has ? '' : 'selected'}>not set</option>${extra}${fopts}` + pins.map((p) => pinOpt(p, cur, users.get(p.pin))).join('');
+}
+// What a new library pin setting starts as: the library's own default, else the board's I2C wire for an sda or scl role.
+function libPinDefault(st) {
+  if (st.default !== undefined && st.default !== null) return st.default;
+  const f = libFeaturePins(st).find((x) => x.label.startsWith('I2C'));
+  return f ? f.pin : null;
 }
 
 // Guess what a brand new tag is from its name and from the instruction it was typed into.
@@ -3758,6 +3774,13 @@ async function addManifest(m, settings, opt = {}) {
   const bad = checkManifest(m);
   if (bad.length) { const e = new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? `; and ${bad.length - 6} more` : '')); e.errors = bad; throw e; }
   m.settings = m.settings || []; m.include = m.include || []; m.deps = m.deps || []; m.functions = m.functions || [];
+  // A library the board is still waiting for, added by hand: it gets the settings, pin numbers and names from the board definition.
+  const b = board(), req = opt.needBy ? null : unmetRequires(project, b).find((x) => x.id === m.id);
+  if (req) {
+    settings = { ...(settings || {}), ...requiredSettings(m, req, b) };
+    opt = { ...opt, needBy: b.id, quiet: true, pins: req.pins };
+    toast(`Added ${m.name || m.id} with the settings and pins from ${b.name}.`);
+  }
   if (!opt.needBy && (m.settings.length || hasPins(m))) {
     const f = await libAddForm(m, newLibInstance(project, m).name);
     if (!f) return null;
@@ -3775,7 +3798,7 @@ function libAddForm(man, name) {
     const sets = man.settings || [];
     const field = (st, i) => {
       const lab = `<label for="lfS${i}">${esc(st.label || st.name)}</label>`;
-      if (st.type === 'pin') return `${lab}<select id="lfS${i}" data-lf="${esc(st.name)}">${libPinOptions(st.default ?? null, '')}</select>`;
+      if (st.type === 'pin') return `${lab}<select id="lfS${i}" data-lf="${esc(st.name)}">${libPinOptions(libPinDefault(st), '', st)}</select>`;
       if (st.type === 'bool') return `${lab}<div class="inl"><input type="checkbox" id="lfS${i}" data-lf="${esc(st.name)}" ${+st.default ? 'checked' : ''}></div>`;
       return `${lab}<input type="number" id="lfS${i}" data-lf="${esc(st.name)}" value="${esc(st.default ?? 0)}">`;
     };
@@ -3847,9 +3870,9 @@ async function addSavedLibrary(id) {
 // ---------- libraries a board requires (boardcheck.js "requires") ----------
 // When a board is picked or loaded, the libraries it asks for are added by themselves and marked "needed by this board"
 // on the Libraries page. A library with custom code still asks first (the code runs on the board). A library that can't
-// be found goes to the Console with the reason; the board still works without it. The next Download puts them on the board.
+// be found gets a popup with the reason (not at start up: ask false). Until it is added the compiler warns too. The next Download puts them on the board.
 let requiresBusy = false;
-async function offerRequires(b) {
+async function offerRequires(b, ask = true) {
   if (requiresBusy || !b || b.none) return;
   const unmet = unmetRequires(project, b);
   if (!unmet.length) return;
@@ -3879,7 +3902,11 @@ async function offerRequires(b) {
         added.push(r.name);
       } catch (err) { cons('warn', `Library ${r.req.id} (needed by ${b.name}) was not added: ${err.message}`); }
     }
-    for (const m of plan.missing) cons('warn', `${b.name} needs the library ${m.req.id}, but ${m.why}. The board still works; add the library from Libraries when it is available.`);
+    if (plan.missing.length && ask) {
+      const names = plan.missing.flatMap((m) => (m.req.pins || []).map((p) => p.name || p.number));
+      const text = [...plan.missing.map((m) => `${b.name} needs the library ${m.req.id}, but ${m.why}.`), ...(names.length ? ['', `Until you add it, these pins do not work: ${names.join(', ')}.`] : [])].join('\n');
+      askDialog({ title: plan.missing.length === 1 ? 'This board needs a library' : 'This board needs libraries', text, ok: 'Add library...', cancel: 'Later', wide: true }).then((yes) => { if (yes) { closeDevice(); tab = 'libs'; renderAll(); openAddLibrary(); } });
+    }
     if (added.length) toast(`Added ${added.join(', ')}, needed by ${b.name}. The next Download puts ${added.length === 1 ? 'it' : 'them'} on the board.`);
   } finally { requiresBusy = false; }
 }
@@ -5334,7 +5361,7 @@ async function init() {
 
   trendUI = createTrendUI({ $, project: () => project, mode: () => mode, dt, toast, fail, persist: () => persist() });
   trendUI.init();
-  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who) => libPinOptions(cur, who), onPins: (ix, act, a, b) => libPinsAction(ix, act, a, b), suggestFirst: (n, inst) => suggestFirst(project, board(), n, inst) });
+  libView = createLibView({ $, esc, getProject: () => project, getManifest, getLibDir: libDir, onRename: (ix, v) => renameInstance(ix, v), onSetting: (ix, name, v) => { snap(); project.libs[ix].settings[name] = v === null ? null : Number.isFinite(v) ? v : 0; changed(); }, pinOptions: (cur, who, st) => libPinOptions(cur, who, st), onPins: (ix, act, a, b) => libPinsAction(ix, act, a, b), suggestFirst: (n, inst) => suggestFirst(project, board(), n, inst) });
   $('#propNav').addEventListener('click', (e) => { const b = e.target.closest('button[data-sec]'); if (b) { propSec = b.dataset.sec; propLayout(); } });
   $('#projName').addEventListener('click', renameProject);
   initMenuBar();
@@ -5656,7 +5683,7 @@ async function init() {
   if (BOARD) { $('#portSel').style.display = 'none'; project.deviceHost = location.host; }
   changed(true);
   if (BOARD) boardStart(hadSaved).then(restoreMode); else restoreMode();
-  if (hadSaved) offerRequires(board());
+  if (hadSaved) offerRequires(board(), false);
 }
 
 // First thing on a page the board serves: the controller is the one it was loaded from, and a browser that has no

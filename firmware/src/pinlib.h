@@ -37,6 +37,8 @@ struct PinWiring { int sda = -1, scl = -1, sck = -1, miso = -1, mosi = -1, cs = 
 // The instance of a library that supplies pins (null for any other). The generated glue (lib_glue.cpp) defines it.
 class PinLib;
 PinLib* lvm_pinlib(int inst, PinWiring* wiring);
+// True when a library of the running program holds this GPIO in one of its settings of type pin (0 to 63). The status light gives way to it.
+bool lvm_lib_uses_pin(int pin);
 
 class PinLib {
  public:

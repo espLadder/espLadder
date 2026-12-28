@@ -36,7 +36,8 @@ Adding a library still had rough edges: built-in "libraries" that were really fi
 - A pin setting has **no default**, unless there is a normal one for that hardware (for example the usual I2C pins). The skill writes it that way.
 - A library pin stays a setting of the library (it is part of how that device is wired), set in the add form and on the library page.
 - It uses the same pin picker as tags (board pin names, "used by" notes), and the compiler checks it like a tag pin: used twice is an error, reserved is an error.
-- Only the board's own GPIO pins are offered here: a library cannot be wired to another library's pin.
+- Only the board's own GPIO pins are offered here: a library cannot be wired to another library's pin. Two more are offered, with a label, when the setting may use them: the board's I2C wire for a setting with the role `sda` or `scl` (so a second I2C chip shares the wires of the board's own), and the RGB light's pin ("RGB light") for a pin setting with no role. The pins of a feature are never listed twice: see the three groups of pins in docs/setup-flow-design.md.
+- **The status light.** The board's light is espLadder's until the program uses its pin, with a tag or with a library pin setting (`lvm_lib_uses_pin` in the generated glue). Then espLadder leaves it alone, and the status colors come back when it stops. The `rgbled` library (`test/fixtures/libs/rgbled.json`) supplies the light as 3 pins: red, green, blue. A library with no wires at all gets a bus that does nothing, so the pin runtime still runs it. A board whose light has red and green swapped says `"order": "rgb"` in `led`.
 - An empty pin: editing and Simulate work; Download stops with a Console line whose fix opens the library's page.
 
 ## Pins from a library
