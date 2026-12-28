@@ -216,8 +216,8 @@ body.dragging { user-select: none; -webkit-user-select: none; cursor: grabbing; 
 /* one continuous sheet: rails run unbroken from rung to rung */
 .rungs { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .rung { position: relative; background: transparent; border: 0; border-radius: 0; margin: 0; }
-.runghead { position: absolute; top: 2px; left: 54px; right: 24px; height: 24px; padding: 0; border: 0; z-index: 1; gap: 6px; }
-.comment { height: 22px; padding: 0 6px; font-size: 12px; font-style: italic; color: var(--muted); }
+.runghead { position: absolute; top: calc(1px * var(--rs, 1)); left: 54px; right: 24px; height: calc(24px * var(--rs, 1)); padding: 0; border: 0; z-index: 1; gap: 6px; }
+.comment { height: calc(22px * var(--rs, 1)); padding: 0 6px; font-size: max(9px, calc(12px * var(--rs, 1))); font-style: italic; color: var(--muted); }
 .comment:focus { color: var(--ink); font-style: normal; }
 .svgwrap { padding: 0; }
 .rungsvg .rungno { font: 11px ui-monospace, Menlo, Consolas, monospace; fill: var(--muted); }

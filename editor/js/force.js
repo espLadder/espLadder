@@ -118,9 +118,11 @@ export const forceSlots = (project) => (forcesOn(project) ? forceList(project).f
 // Double-click on a contact or coil in Simulate or Online flips its bit once, like a force that lets go straight away:
 // the program (or an input pin) is free to change it again on the next scan. Returns null when the instruction has no
 // bit to flip, { error } with why this one cannot be flipped, or { name, slot, value } with the value to write.
+export const isBitEl = (el) => CONTACTS.includes(el.t) || COILS.includes(el.t);
 export function toggleTarget(project, dt, el, mode) {
-  if (!el || !(CONTACTS.includes(el.t) || COILS.includes(el.t)) || !el.tag) return null;
+  if (!el || !isBitEl(el) || !el.tag) return null;
   const tg = tagByName(project, el.tag);
+  if (!tg && el.tag.includes('.') && parseRef(project, el.tag).kind === 'slot') return { error: `${el.tag} is set by its timer or counter, so it cannot be toggled` };
   if (!tg || tg.type !== 'BOOL') return null;
   if (tg.kind === 'device') return { error: `${tg.name} is a device tag: the board writes it every scan, so a toggle would not last` };
   if (mode === 'live' && tg.kind === 'input') return { error: `${tg.name} is read from its pin on every scan of the board, so a toggle would not last. Hold it with a force instead (right-click, Force).` };
