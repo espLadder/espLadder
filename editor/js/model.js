@@ -204,6 +204,28 @@ export function bumplessOver(deviceLayout, project) {
   }
   return true;
 }
+// The numbers typed on timers and counters: preset and starting ACC, by the tag's slot id.
+export function presetValues(project) {
+  const m = new Map();
+  for (const t of project.tags) if (t.type === 'TIMER' || t.type === 'COUNTER') m.set(t.slotId, { PRE: Math.trunc(+t.preset) || 0, ACC: Math.trunc(+t.acc) || 0 });
+  return m;
+}
+// Which of those the board still has to be told, as [{ name, slot, value }]. known is presetValues() as the board was last
+// told. A download that keeps the running values keeps the old preset too, so a changed one is written by itself. Only slots
+// the board uses for the same tag are written, and only numbers a person changed: the program may have moved the others.
+export function presetChanges(project, deviceLayout, known) {
+  if (!deviceLayout || !known) return [];
+  const now = slotLayout(project), out = [];
+  for (const [id, v] of presetValues(project)) {
+    const was = known.get(id), t = project.tags.find((x) => x.slotId === id);
+    if (!was || !t) continue;
+    for (const k of ['PRE', 'ACC']) {
+      const slot = tagSlot(project, `${t.name}.${k}`);
+      if (was[k] !== v[k] && slot >= 0 && deviceLayout[slot] === now[slot]) out.push({ name: `${t.name}.${k}`, slot, value: v[k] });
+    }
+  }
+  return out;
+}
 const slotCache = new WeakMap();
 export function slotMap(project) {
   const tags = project.tags;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor, tpTagNames, TIMERS, TP_FW } from '../editor/js/model.js';
+import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, presetValues, presetChanges, bumplessOver, compactSlots, newTag, parseRef, kindsFor, tpTagNames, TIMERS, TP_FW } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
 import { checkBoard, boardHeader, boardIni, boardSource } from '../editor/js/boardcheck.js';
@@ -2316,6 +2316,18 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(Buffer.compare(Buffer.from(bytes0), Buffer.from(compileProject(p, v3).bytes)) === 0, 'an old project compiles to exactly the same bytes');
   const dev = slotLayout(p);
   ok(bumplessOver(dev, p) && !bumplessOver(null, p), 'same layout is bumpless, unknown board layout is not');
+  // a preset typed while Online: a download that keeps the values keeps the board's old preset, so it is written by itself
+  {
+    const q = JSON.parse(JSON.stringify(p)), T = q.tags.find((x) => x.name === 'T'); T.preset = 200;
+    const known = presetValues(q), lay = slotLayout(q);
+    ok(presetChanges(q, lay, known).length === 0, 'preset online: nothing changed, nothing is written');
+    T.preset = 400;
+    ok(JSON.stringify(presetChanges(q, lay, known)) === JSON.stringify([{ name: 'T.PRE', slot: tagSlot(q, 'T.PRE'), value: 400 }]), 'preset online: the changed number is written to its slot, and only that one');
+    ok(!presetChanges(q, null, known).length && !presetChanges(q, lay, null).length, 'preset online: nothing is written to a board whose layout is not known');
+    ok(!presetChanges(q, lay.map((x, i) => (i === tagSlot(q, 'T.PRE') ? 'other' : x)), known).length, 'preset online: a slot the board uses for something else is left alone');
+    const N = newTag(q, 'memory', 'TIMER'); N.name = 'New1'; N.preset = 50; q.tags.push(N); tagSlot(q, 'New1');
+    ok(presetChanges(q, lay, known).every((c) => c.name === 'T.PRE'), 'preset online: a tag the board does not have yet waits for the Download');
+  }
   // rename and reorder move nothing
   p.tags[1].name = 'Renamed';
   ok(tagSlot(p, 'Renamed') === 1 && bumplessOver(dev, p), 'rename keeps the slot and is bumpless');
