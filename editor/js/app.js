@@ -3487,7 +3487,7 @@ function askWifiUsb() {
 async function usbPrepare(port) {
   const b = board();
   busyShow('Asking the board on USB');
-  let r = await usbInfo(port, 6000);
+  let r = await usbInfo(port);
   busyHide();
   if (!r.ok && !r.silent) { fail(r.text, null, 'download'); return null; }
   // 1. nothing espLadder answers: a blank board, other firmware, or espLadder too old to answer
