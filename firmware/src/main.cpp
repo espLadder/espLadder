@@ -28,6 +28,11 @@
 #include "trend_core.h"
 #include "load_core.h"
 #include "usbhttp.h"
+// Serial is the chip's own USB port (S3, C3, C6 and the like), not a UART or the USB-OTG one
+#if ESP_ARDUINO_VERSION_MAJOR >= 3 && SOC_USB_SERIAL_JTAG_SUPPORTED && ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+#define USB_KICK 1
+#include "hal/usb_serial_jtag_ll.h"
+#endif
 #include "embedded_program.h"  // empty unless the editor exported a project or built a binary
 #include "lib_glue.h"  // generated: which libraries this firmware contains (LIB_JSON)
 
@@ -1253,6 +1258,16 @@ template <class S> static void uhRx(S&, size_t, long) {}
 template <class S> static auto uhTx(S& s, size_t n, int) -> decltype(s.setTxBufferSize(n), void()) { s.setTxBufferSize(n); }
 template <class S> static void uhTx(S&, size_t, long) {}
 static void uhSetBuffers() { uhRx(Serial, 2048, 0); uhTx(Serial, 2048, 0); }
+// The core's USB driver can miss the "sent" interrupt, and then a finished line stays in the send buffer until something else is
+// written (seen on a real S3: one write in three stalled). loop() asks for the interrupt again while bytes are waiting.
+static void usbKick() {
+#ifdef USB_KICK
+  if (uhTxCap && (size_t)Serial.availableForWrite() < uhTxCap) {
+    usb_serial_jtag_ll_txfifo_flush();
+    usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+  }
+#endif
+}
 static void serialPoll() {
   static char line[UH_LINE_MAX + 1];   // the longest line is a web request line (usbhttp.h)
   static size_t ln = 0;
@@ -1704,6 +1719,7 @@ void loop() {
   if (netUp) mqtt_loop();
   serialPoll();
   uhStep();
+  usbKick();
   statusLed();
   static uint32_t lastSlow = 0;
   if (millis() - lastSlow > 1000) { lastSlow = millis(); updateSlowDevTags(); }
