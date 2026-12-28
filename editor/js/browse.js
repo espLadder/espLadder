@@ -58,7 +58,7 @@ export function openBrowse(kind, h) {
       const have1 = have && have.has(e.id);
       const btn = kind === 'board' ? (have1 ? 'Update' : 'Add') : (have1 ? 'Add another' : 'Add');
       const flags = e.tier === 'source' ? '<div class="small" style="color:var(--warn)">Includes custom code. You will be asked before it is added.</div>' : '';
-      return `<tr><td style="min-width:170px"><b>${esc(e.name)}</b> <span class="muted small">v${esc(e.version)}</span><div class="small"><span class="regtag${e.tier === 'source' ? ' warn' : ''}" title="${esc(t.hint)}">${esc(t.label)}</span>${e.author ? ` <span class="muted">by ${esc(e.author)}</span>` : ''}</div></td>
+      return `<tr><td style="min-width:170px"><b>${esc(e.name)}</b> <span class="muted small">v${esc(e.version)}</span><div class="small"><span class="regtag${e.tier === 'source' ? ' warn' : ''}" title="${esc(t.hint)}">${esc(t.label)}</span>${e.author ? `<span class="regby muted">by ${esc(e.author)}</span>` : ''}</div></td>
         <td class="small">${esc(e.description)}${(e.tags || []).length ? `<div class="muted">${e.tags.map(esc).join(' · ')}</div>` : ''}${flags}</td>
         <td class="r"><button class="primary" data-br="${esc(e.id)}">${btn}</button></td></tr>`;
     }).join('');

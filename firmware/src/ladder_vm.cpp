@@ -56,14 +56,14 @@ static bool verify(const uint8_t* code, uint16_t len, int self, int nProg, uint1
       case LVM_CLR:
         if (pc + 5 > len || !okOperand(code + pc, true)) return false;
         pc += 5; break;
-      case LVM_TON: case LVM_TOF: case LVM_RTO:
+      case LVM_TON: case LVM_TOF: case LVM_RTO: case LVM_TP:
         if (pc + 2 > len || rd16(code + pc) + 4 >= LVM_DT_SIZE) return false;
         pc += 2; break;
       case LVM_CTU: case LVM_CTD:
         if (pc + 2 > len || rd16(code + pc) + 6 >= LVM_DT_SIZE) return false;
         pc += 2; break;
       case LVM_RES:
-        if (pc + 3 > len || code[pc + 2] > 1 || rd16(code + pc) + (code[pc + 2] ? 6 : 4) >= LVM_DT_SIZE) return false;
+        if (pc + 3 > len || code[pc + 2] > 2 || rd16(code + pc) + (code[pc + 2] == 1 ? 6 : 4) >= LVM_DT_SIZE) return false;
         pc += 3; break;
       case LVM_LIB: {
         if (pc + 4 > len) return false;
@@ -352,7 +352,7 @@ static void runBody(const LvmProgram* p, int32_t* dt, int idx, uint32_t dtMs, in
         break;
       }
       case LVM_CLR: if (acc) { dt[rd16(code + pc + 1)] = 0; } pc += 5; break;
-      case LVM_TON: case LVM_TOF: case LVM_RTO: {
+      case LVM_TON: case LVM_TOF: case LVM_RTO: case LVM_TP: {
         int b = rd16(code + pc); pc += 2;
         int32_t *PRE = &dt[b], *ACC = &dt[b + 1], *EN = &dt[b + 2], *TT = &dt[b + 3], *DN = &dt[b + 4];
         if (op == LVM_TON) {
@@ -370,12 +370,19 @@ static void runBody(const LvmProgram* p, int32_t* dt, int idx, uint32_t dtMs, in
               if (*ACC >= *PRE) { *DN = 0; *TT = 0; } else *TT = 1;
             } else *TT = 0;
           }
-        } else {
+        } else if (op == LVM_RTO) {
           if (acc) {
             *EN = 1;
             if (*ACC < *PRE) { int64_t v = (int64_t)*ACC + dtMs; *ACC = v > *PRE ? *PRE : (int32_t)v; }
             *TT = *ACC < *PRE; *DN = *ACC >= *PRE;
           } else { *EN = 0; *TT = 0; }
+        } else {
+          // TP: .TT is the pulse, .EN the rung of the last scan (a new edge is EN 0 then rung true)
+          int32_t prev = *EN; *EN = acc ? 1 : 0;
+          if (*TT) { if (*ACC >= *PRE) *TT = 0; else { int64_t v = (int64_t)*ACC + dtMs; *ACC = v > *PRE ? *PRE : (int32_t)v; } }
+          if (!*TT && acc && !prev && *PRE > 0) { *TT = 1; int64_t v = dtMs; *ACC = v > *PRE ? *PRE : (int32_t)v; }
+          if (*TT) *DN = 0;
+          else { *DN = acc && *PRE > 0; *ACC = *DN ? *PRE : 0; }
         }
         break;
       }
@@ -394,8 +401,9 @@ static void runBody(const LvmProgram* p, int32_t* dt, int idx, uint32_t dtMs, in
       case LVM_RES: {
         int b = rd16(code + pc), kind = code[pc + 2]; pc += 3;
         if (acc) {
-          dt[b + 1] = 0; dt[b + 2] = 0; dt[b + 3] = 0; dt[b + 4] = 0;
-          if (kind) { dt[b + 5] = 0; dt[b + 6] = 0; }
+          dt[b + 1] = 0; dt[b + 3] = 0; dt[b + 4] = 0;
+          if (kind != 2) dt[b + 2] = 0;   // a TP tag (kind 2) keeps .EN, so a held rung is not a new edge
+          if (kind == 1) { dt[b + 5] = 0; dt[b + 6] = 0; }
         }
         break;
       }

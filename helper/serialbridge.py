@@ -17,12 +17,12 @@ try:
     s.baudrate = baud
     s.timeout = 0.05
     s.write_timeout = 5
-    # both lines low keeps the cable from putting the board into its flashing mode
-    s.dtr = False
+    # Both lines end up low, which keeps the cable from putting the board into its flashing mode. The computer raises both
+    # when it opens the port, and RTS must drop before DTR: RTS high with DTR low is the "restart" signal of an ESP32.
+    s.dtr = True
     s.rts = False
     s.open()
     s.dtr = False
-    s.rts = False
 except Exception as e:
     sys.stderr.write('ERROR %s\n' % e)
     sys.exit(3)

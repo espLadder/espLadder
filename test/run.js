@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor } from '../editor/js/model.js';
+import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor, tpTagNames, TIMERS, TP_FW } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
 import { checkBoard, boardHeader, boardIni, boardSource } from '../editor/js/boardcheck.js';
@@ -110,6 +110,68 @@ const mk = (p) => { const r = compileProject(p, v3); if (!r.ok) throw new Error(
   ok(dt[S('Sub')] === 1, 'JSR runs the program');
   ok(dt[S('A')] === 7, 'RET stops the called program');
   ok(Math.abs(fv[S('R')] - 1.5 * 8) < 1e-5 || fv[S('R')] > 1.5, 'REAL multiply runs');
+}
+
+// 2c. TP, the pulse timer: .TT is the pulse, it lasts exactly the preset, a new edge needs the rung to go false first
+{
+  const p = newProject(v3);
+  p.tags = [
+    { name: 'En', type: 'BOOL', kind: 'memory' }, { name: 'Rst', type: 'BOOL', kind: 'memory' },
+    { name: 'P', type: 'TIMER', kind: 'memory', preset: 200 }, { name: 'Z', type: 'TIMER', kind: 'memory', preset: 0 },
+  ];
+  const rung = (...elements) => ({ comment: '', elements });
+  p.programs = [{ name: 'Main', mode: 'scan', intervalMs: 10, rungs: [
+    rung({ t: 'XIC', tag: 'En' }, { t: 'TP', tag: 'P' }),
+    rung({ t: 'XIC', tag: 'Rst' }, { t: 'RES', tag: 'P' }),
+    rung({ t: 'XIC', tag: 'En' }, { t: 'TP', tag: 'Z' }),
+  ] }];
+  p.active = 0;
+  const { dt, run, S } = mk(p);
+  const M = { PRE: 0, ACC: 1, EN: 2, TT: 3, DN: 4 };
+  const P = (m) => dt[S('P') + M[m]], Z = (m) => dt[S('Z') + M[m]];
+  const on = () => P('TT');
+  // counts the scans .TT is on, scan by scan, with En held to the given values
+  const pulseScans = (n, en) => { let c = 0; for (let i = 0; i < n; i++) { dt[S('En')] = en(i); run(10); c += on(); } return c; };
+  run(); ok(!on() && P('DN') === 0 && P('ACC') === 0 && P('EN') === 0, 'TP idle at start');
+  // held rung: 200 ms at a 10 ms scan is 20 scans, then .DN, and no new pulse while it stays true
+  ok(pulseScans(60, () => 1) === 20, 'TP held rung pulses for exactly the preset (20 scans)');
+  ok(!on() && P('DN') === 1 && P('ACC') === 200 && P('EN') === 1, 'TP held: .DN on, .ACC stays at the preset, .TT off');
+  // rung drops: back to idle, .ACC 0, .DN 0
+  dt[S('En')] = 0; run(10); ok(!on() && P('DN') === 0 && P('ACC') === 0 && P('EN') === 0, 'TP rung false after the pulse resets .ACC and .DN');
+  // short press: the pulse still lasts the whole preset
+  ok(pulseScans(40, (i) => (i < 2 ? 1 : 0)) === 20, 'TP short press still pulses for the whole preset');
+  ok(P('DN') === 0 && P('ACC') === 0, 'TP short press: nothing left after the pulse');
+  // .ACC counts up during the pulse
+  dt[S('En')] = 1; run(10); ok(on() && P('ACC') === 10, 'TP .ACC starts counting on the first scan');
+  run(10); ok(P('ACC') === 20, 'TP .ACC counts up');
+  // a new edge during the pulse is ignored, the pulse is not stretched or restarted
+  dt[S('En')] = 0; run(10); dt[S('En')] = 1; run(10);
+  ok(on() && P('ACC') === 40, 'TP edge during the pulse does not restart it');
+  let more = 0; for (let i = 0; i < 40; i++) { run(10); more += on(); }
+  ok(more === 16 && !on(), 'TP edge during the pulse is ignored: the pulse ends on time (20 scans in all)');
+  ok(P('DN') === 1, 'TP rung true again at the end: .DN on, and no second pulse');
+  // the rung dropped and rose again after the pulse over: a new pulse
+  dt[S('En')] = 0; run(10); dt[S('En')] = 1; run(10); ok(on(), 'TP a new edge after the pulse starts a new one');
+  // RES during the pulse with the rung held: the pulse ends and does not start again
+  dt[S('Rst')] = 1; run(10); dt[S('Rst')] = 0;
+  ok(!on() && P('DN') === 0 && P('ACC') === 0, 'TP RES ends the pulse');
+  run(10); run(10); ok(!on(), 'TP RES with the rung still true does not start a new pulse');
+  ok(P('DN') === 1, 'TP after RES with the rung held: pulse over and rung true, .DN on');
+  dt[S('En')] = 0; run(10); dt[S('En')] = 1; run(10); ok(on(), 'TP after RES the next edge pulses again');
+  // RES with the rung false ends the pulse as well, and a following edge is new
+  dt[S('En')] = 0; run(10); dt[S('Rst')] = 1; run(10); dt[S('Rst')] = 0; run(10);
+  ok(!on() && P('ACC') === 0, 'TP RES with the rung false ends the pulse');
+  // preset 0 never pulses
+  dt[S('En')] = 1; run(10); run(10);
+  ok(Z('PRE') === 0 && Z('TT') === 0 && Z('DN') === 0 && Z('ACC') === 0 && Z('EN') === 1, 'TP preset 0: no pulse, .DN off, .EN follows the rung');
+  // a rung that is true on the very first scan starts a pulse
+  const q = mk(p);
+  q.dt[q.S('En')] = 1; q.run(10);
+  ok(q.dt[q.S('P') + M.TT] === 1 && q.dt[q.S('P') + M.ACC] === 10, 'TP rung true on the first scan starts a pulse');
+  // RES leaves .EN alone for a TP tag only
+  const r = compileProject(p, v3); ok(r.ok, 'TP project compiles');
+  ok(tpTagNames(p).has('P') && !tpTagNames(p).has('Rst'), 'tpTagNames finds the TP tags');
+  ok(TIMERS.includes('TP') && TP_FW === '0.6.0', 'TP is a timer and needs firmware 0.6.0');
 }
 
 // 3. Compile errors
@@ -245,6 +307,7 @@ function crossCheck(name, proj, vectors, hooks) {
     { name: 'N0', type: 'INT', kind: 'memory', init: 3 }, { name: 'N1', type: 'INT', kind: 'memory', init: -4 }, { name: 'N2', type: 'INT', kind: 'memory', init: 0 },
     { name: 'F0', type: 'REAL', kind: 'memory', init: 2.5 }, { name: 'F1', type: 'REAL', kind: 'memory', init: -0.75 }, { name: 'F2', type: 'REAL', kind: 'memory', init: 0 },
     { name: 'T1', type: 'TIMER', kind: 'memory', preset: 120 }, { name: 'T2', type: 'TIMER', kind: 'memory', preset: 60 }, { name: 'T3', type: 'TIMER', kind: 'memory', preset: 200 },
+    { name: 'T4', type: 'TIMER', kind: 'memory', preset: 90 }, { name: 'T5', type: 'TIMER', kind: 'memory', preset: 0 },
     { name: 'C1', type: 'COUNTER', kind: 'memory', preset: 5 }, { name: 'C2', type: 'COUNTER', kind: 'memory', preset: -2 },
     { name: 'O0', type: 'BOOL', kind: 'memory' }, { name: 'O1', type: 'BOOL', kind: 'memory' }, { name: 'O2', type: 'BOOL', kind: 'memory' }, { name: 'S1', type: 'BOOL', kind: 'memory' }, { name: 'S2', type: 'BOOL', kind: 'memory' },
   ];
@@ -256,9 +319,9 @@ function crossCheck(name, proj, vectors, hooks) {
   for (let i = 0; i < 30; i++) {
     const r = rnd(10);
     const c = cond();
-    if (r === 0) rungs.push({ elements: [...c, { t: pick(['TON', 'TOF', 'RTO']), tag: pick(['T1', 'T2', 'T3']) }] });
+    if (r === 0) { const t = pick(['TON', 'TOF', 'RTO', 'TP', 'TP']); rungs.push({ elements: [...c, { t, tag: t === 'TP' ? pick(['T4', 'T5', 'T1']) : pick(['T1', 'T2', 'T3']) }] }); }
     else if (r === 1) rungs.push({ elements: [...c, { t: pick(['CTU', 'CTD']), tag: pick(['C1', 'C2']) }] });
-    else if (r === 2) rungs.push({ elements: [...c, { t: 'RES', tag: pick(['T1', 'T2', 'T3', 'C1', 'C2']) }] });
+    else if (r === 2) rungs.push({ elements: [...c, { t: 'RES', tag: pick(['T1', 'T2', 'T3', 'T4', 'T5', 'C1', 'C2']) }] });
     else if (r === 3) rungs.push({ elements: [{ t: pick(['EQU', 'NEQ', 'GRT', 'LES', 'GEQ', 'LEQ']), a: pick(nums), b: pick(nums) }, { t: 'OTE', tag: pick(['O0', 'O1', 'O2']) }] });
     else if (r === 4 || r === 5) rungs.push({ elements: [...c, { t: pick(['ADD', 'SUB', 'MUL', 'DIV']), a: pick(nums), b: pick(nums), dest: pick(dests) }] });
     else if (r === 6) rungs.push({ elements: [...c, { t: 'MOV', a: pick(nums), dest: pick(dests) }] });
@@ -1118,12 +1181,93 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(r.err === 'unsupported', 'usb wifi: a page with no Web Serial says so');
     const fwUsb = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
     const usbFn = fwUsb.slice(fwUsb.indexOf('static bool hexDecode'), fwUsb.indexOf('static void handleWifi()'));
-    ok(/startsWith\(TAG\)/.test(usbFn) && /ssid\.length\(\) > 32/.test(usbFn) && /pass\.length\(\) < 8 \|\| pass\.length\(\) > 63/.test(usbFn) && /prefs\.begin\("net", false\)/.test(usbFn) && /ESP\.restart\(\)/.test(usbFn) && /ESPLADDER-WIFI OK/.test(usbFn) && /ESPLADDER-WIFI ERR/.test(usbFn),
+    ok(/startsWith\(TAG\)/.test(usbFn) && /ssid\.length\(\) > 32/.test(usbFn) && /pass\.length\(\) < 8 \|\| pass\.length\(\) > 63/.test(usbFn) && /np\.begin\("net", false\)/.test(usbFn) && /ESPLADDER-WIFI ERR store/.test(usbFn) && !/prefs\./.test(usbFn.slice(usbFn.indexOf("static void serialWifiLine"))) && /ESP\.restart\(\)/.test(usbFn) && /ESPLADDER-WIFI OK/.test(usbFn) && /ESPLADDER-WIFI ERR/.test(usbFn),
       'firmware: the USB line is checked with the same limits, saved with the HTTP route\'s store, and answered');
     ok(/mqtt_loop\(\);\s*serialPoll\(\);/.test(fwUsb), 'firmware: the main loop reads the serial port');
     ok(!/Serial\.print[^;]*\bpass\b/.test(usbFn.replace(/"[^"]*"/g, '""')), 'firmware: the password is never printed');
     const fwv = (fwUsb.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv >= uw.WIFI_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that reads the USB line');
+  }
+  // Boards that need BOOT, and the silent board (editor/js/boothelp.js)
+  {
+    const bh = await import('../editor/js/boothelp.js');
+    const mem = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
+    // real esptool wording: 4.8.6 (read from its loader.py) and 5.0.0
+    const tail = '\nFor troubleshooting steps visit: https://docs.espressif.com/projects/esptool/en/latest/troubleshooting.html\n*** [upload] Error 2\n';
+    const yes = [
+      'Connecting......____....._____\nA fatal error occurred: Failed to connect to ESP32: No serial data received.' + tail,
+      'Chip is ESP32-S3\nA fatal error occurred: Failed to connect to ESP32-S3: Wrong boot mode detected (0x8)! The chip needs to be in download mode.' + tail,
+      'A fatal error occurred: Failed to connect to ESP32: Invalid head of packet (0x36): Possible serial noise or corruption.' + tail,
+      'Failed to connect to ESP32-C3: No serial data received.',
+      '\x1b[31mA fatal error occurred: Failed to connect to ESP32: No serial data received.\x1b[0m' + tail,
+      'esptool.py v4.8.6\nSerial port /dev/cu.usbmodem1101\nConnecting....\nTraceback...\nesptool.util.FatalError: Wrong boot mode detected (0x13)! The chip needs to be in download mode.',
+    ];
+    ok(yes.every((t) => bh.needsBoot(t)), 'boot help: esptool failing to connect is read as a board that is not in upload mode');
+    const no = [
+      '',
+      'Writing at 0x00010000... (100 %)\nHash of data verified.\nHard resetting via RTS pin...\n[SUCCESS]',
+      'src/main.cpp:12:5: error: \'foo\' was not declared in this scope\ncompilation terminated.\n*** [.pio/build/x/src/main.cpp.o] Error 1',
+      'A fatal error occurred: Could not open /dev/cu.usbmodem1101, the port is busy or doesn\'t exist.\n(Resource busy)\n*** [upload] Error 2',
+      'Error: Please specify `upload_port` for environment',
+      'serial.serialutil.SerialException: [Errno 2] could not open port /dev/cu.usbmodem9: [Errno 2] No such file or directory: \'/dev/cu.usbmodem9\'',
+      'PermissionError: [Errno 13] Permission denied: \'/dev/ttyUSB0\'',
+      'A fatal error occurred: The chip stopped responding.',
+      'Helper refused: 400 bad port',
+    ];
+    ok(no.every((t) => !bh.needsBoot(t)), 'boot help: a build error, a port in use, a missing port and a good upload are not read as BOOT: ' + no.map((t) => bh.needsBoot(t)).join());
+    ok(bh.needsBoot(undefined) === false && bh.needsBoot(null) === false, 'boot help: no text is not a failure to connect');
+    ok(bh.BOOT_TITLE === 'Hold the BOOT button' && bh.BOOT_STEPS === '1. Unplug the board.\n2. Hold BOOT while you plug it back in.\n3. Let go of BOOT.\n4. Press Try again.\n\nIf it has a RESET button, you can hold BOOT and tap RESET instead.' && bh.SILENT_TEXT === 'Unplug the board and plug it back in, or press RESET if it has one.', 'boot help: the words are the decided ones');
+    const L = [{ port: '/dev/cu.A', desc: 'USB JTAG' }, { port: '/dev/cu.Bluetooth', desc: 'n/a' }];
+    ok(bh.portAfterReplug(L, '/dev/cu.A') === '/dev/cu.A' && bh.portAfterReplug(L, '/dev/cu.OLD') === '/dev/cu.A' && bh.portAfterReplug(L, '') === '/dev/cu.A', 'boot help: the port stays, or the only board is used when the name changed');
+    ok(bh.portAfterReplug([...L, { port: '/dev/cu.B', desc: 'CP210x' }], '/dev/cu.OLD') === '' && bh.portAfterReplug([], 'x') === '' && bh.portAfterReplug(null, 'x') === '', 'boot help: with two boards or none there is no guess');
+    // remembered boards
+    const st = mem();
+    ok(!bh.needsBootBoard('b1', st) && (bh.rememberBoot('b1', st), bh.rememberBoot('b1', st), bh.rememberBoot('b2', st), bh.bootBoards(st).join() === 'b1,b2'), 'boot help: a board is remembered once');
+    bh.forgetBoot('b1', st); bh.forgetBoot('zz', st);
+    ok(bh.bootBoards(st).join() === 'b2' && bh.needsBootBoard('b2', st), 'boot help: forgetting removes only that board');
+    ok(bh.bootBoards({ getItem: () => 'not json', setItem() {} }).length === 0 && bh.bootBoards({ getItem: () => '{"a":1}', setItem() {} }).length === 0, 'boot help: a damaged store is an empty one');
+    // the upload loop
+    const run = async (o) => {
+      const calls = { ports: [], asks: [] };
+      const outs = [...o.outs];
+      const r = await bh.uploadWithBoot({ boardId: 'bd', route: o.route ?? '/dev/cu.A', storage: o.st, ports: async () => o.ports ?? L,
+        ask: async (x) => { calls.asks.push(x); return o.answers.shift() || 'go'; },
+        upload: async (port, onText) => { calls.ports.push(port); const [code, text] = outs.shift(); onText(text); return code; } });
+      return { r, calls };
+    };
+    const BAD = yes[0], GOOD = 'Hard resetting via RTS pin...';
+    let s1 = mem(), x = await run({ st: s1, outs: [[0, GOOD]], answers: [] });
+    ok(x.r.code === 0 && x.calls.asks.length === 0 && !bh.needsBootBoard('bd', s1), 'boot help: a good upload asks nothing and remembers nothing');
+    s1 = mem(); x = await run({ st: s1, outs: [[1, BAD], [0, GOOD]], answers: ['go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 1 && x.calls.asks[0].ok === 'Try again' && !x.calls.asks[0].skip && x.calls.ports.length === 2 && bh.needsBootBoard('bd', s1), 'boot help: a failed connect shows the steps with Try again, uploads again and remembers the board');
+    s1 = mem(); x = await run({ st: s1, outs: [[1, BAD]], answers: ['cancel'] });
+    ok(x.r.cancelled === true && x.r.code === bh.BOOT_CANCELLED, 'boot help: Cancel on the steps stops the upload');
+    s1 = mem(); x = await run({ st: s1, outs: [[2, 'error: x\ncompilation terminated.']], answers: [] });
+    ok(x.r.code === 2 && x.calls.asks.length === 0 && !bh.needsBootBoard('bd', s1), 'boot help: a build error shows no steps and is not remembered');
+    s1 = mem(); x = await run({ st: s1, outs: [[1, BAD], [1, BAD], [1, BAD], [0, GOOD]], answers: ['go', 'go', 'go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 3, 'boot help: Try again goes on as long as the person tries');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [[0, GOOD]], answers: ['go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 1 && x.calls.asks[0].ok === 'Upload' && x.calls.asks[0].skip === true && bh.needsBootBoard('bd', s1), 'boot help: a remembered board shows the steps first with Upload, and a good upload keeps it remembered');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [[0, GOOD]], answers: ['skip'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 1 && !bh.needsBootBoard('bd', s1), 'boot help: "This board does not need it" and a good upload forgets the board');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [[1, BAD], [0, GOOD]], answers: ['skip', 'go'] });
+    ok(x.r.code === 0 && x.calls.asks.length === 2 && x.calls.asks[1].ok === 'Try again' && bh.needsBootBoard('bd', s1), 'boot help: skipping the steps and failing to connect keeps the board remembered and asks again');
+    bh.rememberBoot('bd', (s1 = mem()));
+    x = await run({ st: s1, outs: [], answers: ['cancel'] });
+    ok(x.r.cancelled && x.calls.ports.length === 0, 'boot help: Cancel on the first steps uploads nothing');
+    s1 = mem(); x = await run({ st: s1, route: '/dev/cu.OLD', outs: [[1, BAD], [0, GOOD]], answers: ['go'] });
+    ok(x.calls.ports.join() === '/dev/cu.A,/dev/cu.A', 'boot help: the port that has a new name after a replug is used: ' + x.calls.ports.join());
+    s1 = mem(); x = await run({ st: s1, route: '', outs: [[0, GOOD]], answers: [] });
+    ok(x.calls.ports.join() === '', 'boot help: no port picked stays the tool\'s own choice');
+    s1 = mem(); x = await run({ st: s1, route: 'wifi:10.0.0.5', outs: [[0, GOOD]], answers: [] });
+    ok(x.calls.ports.join() === 'wifi:10.0.0.5', 'boot help: a WiFi route is left alone');
+    ok(bh.waitText('Waiting for the board', 9999) === 'Waiting for the board' && bh.waitText('Waiting for the board', 10000) === bh.SILENT_TEXT, 'boot help: the waiting text changes after 10 seconds');
+    const nst = { cancelled: false }; setTimeout(() => { nst.cancelled = true; }, 150);
+    const t0 = Date.now(); await bh.nap(5000, nst);
+    ok(Date.now() - t0 < 1000, 'boot help: a cancelled wait ends at once');
   }
   // Program over USB (editor/js/usbprog.js, firmware serialProgLine)
   {
@@ -1188,11 +1332,11 @@ function crossCheck(name, proj, vectors, hooks) {
     const fwProg = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
     const progFn = fwProg.slice(fwProg.indexOf('static uint8_t* spBuf'), fwProg.indexOf('static void handleWifi()'));
     ok(/loadProgram\(spBuf, spWant, true, false\)/.test(progFn) && /ESPLADDER-PROG /.test(progFn) && /"ERR size"/.test(progFn) && /"READY"/.test(progFn) && /millis\(\) - spLast > 10000\) spDrop\(\)/.test(progFn) && /serialProgLine\(l\.substring\(15\)\)/.test(progFn), 'firmware: the USB program lines are answered, the program is saved like a WiFi download, and a stalled transfer is dropped');
-    ok(/delay\(spBuf \|\| millis\(\) - prLast < 3000 \? 1 : 20\)/.test(fwProg), 'firmware: the main loop polls the serial port quickly while a program is arriving');
+    ok(/delay\(spBuf \|\| millis\(\) - prLast < 3000 \|\| uh\.st != UH_IDLE \? 1 : 20\)/.test(fwProg), 'firmware: the main loop polls the serial port quickly while a program is arriving');
     const fwv2 = (fwProg.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv2 >= up.PROG_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that reads the USB program');
     const appSrc = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
-    ok(/const usb = mode !== 'live' && !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\)/.test(appSrc) && /pushProgramUsb\(usbPort\)/.test(appSrc), 'editor: Download goes through the cable when a USB port is the route beside it');
+    ok(/const usb = !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\)/.test(appSrc) && /pushProgramUsb\(usbPort\)/.test(appSrc), 'editor: Download goes through the cable when a USB port is the route beside it');
     ok(appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await ensureLibFirmware()', appSrc.indexOf('await pickUsbPort()')) && appSrc.indexOf('await pickUsbPort()') < appSrc.indexOf('await confirmDownload(', appSrc.indexOf('await pickUsbPort()')), 'editor: the USB port picker opens before anything is awaited, because it only opens from a click');
   }
   // Board facts and run/stop over USB (editor/js/usbinfo.js, firmware serialLine ESPLADDER-INFO / ESPLADDER-RUN)
@@ -1232,7 +1376,7 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(fwv >= ui.USB_INFO_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that answers USB info');
     const app = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
     const menu = app.slice(app.indexOf('function openControllerMenu()'), app.indexOf('function openHelpMenu()'));
-    ok(!/label: 'Download'|label: 'Run'|label: 'Stop'|Check connection|Compact the data table/.test(menu) && /Restart controller\.\.\./.test(menu) && /Read program from controller\.\.\./.test(menu) && /Force list\.\.\./.test(menu) && /Controller Properties\.\.\./.test(menu), 'Controller menu: no Download, Run, Stop, Check connection or Compact; keeps restart, read back, forces and Controller Properties');
+    ok(!/label: 'Download'|label: 'Run'|label: 'Stop'|Check connection|Compact the data table/.test(menu) && /Restart controller\.\.\./.test(menu) && /Read program from controller\.\.\./.test(menu) && /Forces\.\.\./.test(menu) && /Controller Properties\.\.\./.test(menu), 'Controller menu: no Download, Run, Stop, Check connection or Compact; keeps restart, read back, forces and Controller Properties');
     ok(!/id="fwPort"/.test(app) && /function routeLabel/.test(app), 'one picker: the Firmware card has no Upload via of its own');
     ok(!/wifiDevs\.length === 1 \? wifiDevs\[0\]/.test(app), 'discovery never switches to another board on its own');
     const dl = app.slice(app.indexOf('async function downloadNow()'), app.indexOf('// On entering Online mode'));
@@ -1240,7 +1384,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const prep = app.slice(app.indexOf('async function usbPrepare('), app.indexOf('// On entering Online mode'));
     ok(prep.indexOf('Install espLadder') < prep.indexOf('askWifiUsb()') && prep.indexOf('askWifiUsb()') < prep.indexOf('confirmLibFirmware('), 'Download over USB: firmware, then WiFi, then library firmware');
     ok(/hasWifi\(b\) && !info\.wifiset/.test(prep), 'WiFi is only asked for when the board definition lists it');
-    ok(!/dismissedRequires/.test(app) && !/'Not now'/.test(app), 'a board\'s libraries are added without a "Not now" popup');
+    ok(!/dismissedRequires/.test(app) && (app.match(/'Not now'/g) || []).length === 1 && /usbLiveReady/.test(app.slice(app.indexOf("cancel: 'Not now'") - 1500, app.indexOf("cancel: 'Not now'"))), 'a board\'s libraries are added without a "Not now" popup (the one "Not now" left is the update question for Online over USB)');
     const html = fs.readFileSync(path.join(here, '../editor/index.html'), 'utf8');
     ok(html.indexOf('id="btnRunStop"') > 0 && html.indexOf('id="btnRunStop"') < html.indexOf('id="btnDownload"'), 'top bar: Run/Stop sits beside Download');
   }
@@ -1293,7 +1437,7 @@ function crossCheck(name, proj, vectors, hooks) {
     const fwR = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
     const projFn = fwR.slice(fwR.indexOf('static void serialProjLine'), fwR.indexOf('static void serialLine'));
     ok(/rest == "INFO"/.test(projFn) && /projectSize\(\)/.test(projFn) && /LittleFS\.open\(PROJECT_PATH, "r"\)/.test(projFn) && /"ESPLADDER-PROJ DATA "/.test(projFn) && /n > \(long\)PR_CHUNK/.test(projFn) && /prReply\("ERR range"\)/.test(projFn), 'firmware: the USB project read answers INFO and bounded GET pieces from the stored copy');
-    ok(/startsWith\("ESPLADDER-PROJ "\)\) serialProjLine/.test(fwR) && /millis\(\) - prLast < 3000 \? 1 : 20/.test(fwR) && /PR_CHUNK = (\d+)/.exec(fwR)[1] == upj.PROJ_CHUNK, 'firmware: PROJ lines are routed, the serial port is polled quickly while one is read, and the piece size matches the editor');
+    ok(/startsWith\("ESPLADDER-PROJ "\)\) serialProjLine/.test(fwR) && /millis\(\) - prLast < 3000 \|\| uh\.st != UH_IDLE \? 1 : 20/.test(fwR) && /PR_CHUNK = (\d+)/.exec(fwR)[1] == upj.PROJ_CHUNK, 'firmware: PROJ lines are routed, the serial port is polled quickly while one is read, and the piece size matches the editor');
     const fwv3 = (fwR.match(/#define FW_VERSION "([\d.]+)"/)?.[1] || '0').split('.').reduce((a, x) => a * 1000 + (+x || 0), 0);
     ok(fwv3 >= upj.PROJ_USB_FW.split('.').reduce((a, x) => a * 1000 + (+x || 0), 0), 'firmware version is at least the one that answers the USB project read');
     const appS = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8');
@@ -1380,6 +1524,150 @@ function crossCheck(name, proj, vectors, hooks) {
   let bad = null; try { await espotaSend({ host: '127.0.0.1', password: 'wrong', file: f }); } catch (e) { bad = e; }
   ok(bad && /password/i.test(bad.message), 'Arduino OTA reports a wrong password');
   dev2.close();
+}
+
+// ---- everything over USB (editor/js/usblink.js, editor/js/device.js), against the fake port test/mock_usb.js ----
+{
+  const ul = await import('../editor/js/usblink.js');
+  const dv = await import('../editor/js/device.js');
+  const { createMockUsb } = await import('./mock_usb.js');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const crcHex = (u8) => crc32(u8).toString(16).padStart(8, '0');
+  // the lines
+  ok(ul.beginLine(7, 'POST', '/api/run', 1, 'text/plain') === 'ESPLADDER-HTTP BEGIN 7 POST /api/run 1 text/plain\n' && ul.beginLine(7, 'GET', '/api/info', 0, '') === 'ESPLADDER-HTTP BEGIN 7 GET /api/info 0 -\n', 'usb http: BEGIN lines');
+  ok(ul.dataLine(7, 192, new Uint8Array([1, 2, 3])) === 'ESPLADDER-HTTP DATA 7 192 AQID\n', 'usb http: DATA lines carry offset and standard base64 with padding');
+  ok(ul.parseLine('ESPLADDER-HTTP READY 9').kind === 'READY' && ul.parseLine('ESPLADDER-HTTP ACK 9 192').n === 192 && ul.parseLine('ESPLADDER-HTTP RES 9 200 application/json').status === 200 && ul.parseLine('ESPLADDER-HTTP RES 9 404 -').type === ''
+    && ul.parseLine('ESPLADDER-HTTP PART 9 384 AQID').off === 384 && ul.parseLine('ESPLADDER-HTTP DONE 9 3 55bc801d').crc === 0x55bc801d && ul.parseLine('ESPLADDER-HTTP ERR 9 busy\r').word === 'busy', 'usb http: board lines are read');
+  ok(!ul.parseLine('I (123) wifi: connected') && !ul.parseLine('ESPLADDER-HTTP ACK x 1') && !ul.parseLine('ESPLADDER-HTTP DONE 9 3 XYZ') && !ul.parseLine('ESPLADDER-HTTP READY 0') && !ul.parseLine('ESPLADDER-HTTP READY 70000') && !ul.parseLine('ESPLADDER-HTTP PART 9 0 not base64!'), 'usb http: log lines and damaged lines are ignored');
+  { const fd = new FormData(); fd.append('program', new Blob([new Uint8Array([1, 2, 3])]), 'p.ldr');
+    const b = await ul.bodyBytes(fd);
+    ok(/^multipart\/form-data;\s*boundary=/.test(b.type) && b.bytes.length > 3 && !(await ul.bodyBytes('', {})).bytes.length && (await ul.bodyBytes('x', { 'Content-Type': 'text/plain' })).type === 'text/plain', 'usb http: a FormData body becomes bytes and a multipart type'); }
+
+  const mk = spawn(process.execPath, [path.join(here, 'mock_device.js'), '9241'], { stdio: 'ignore' });
+  const wifi = spawn(process.execPath, [path.join(here, 'mock_device.js'), '9242'], { stdio: 'ignore' });   // the WiFi address that must stay untouched
+  await new Promise((r) => setTimeout(r, 700));
+  const B = 'http://127.0.0.1:9241', WIFI = '127.0.0.1:9242';
+  const seen = []; const realFetch = globalThis.fetch;
+  globalThis.fetch = (u, o) => { seen.push(String(u)); return realFetch(u, o); };
+  const port = createMockUsb({ base: B });
+  ul.setResolver(async (name) => (name === '/dev/cu.gone' ? null : port));
+  ul.setIdleMs(150); ul.setBootMs(300);
+  const H = 'usb:/dev/cu.mock';
+  const jj = (u) => realFetch(B + u).then((r) => r.json());
+  try {
+    await jj('/mock/fw?v=0.6.0');
+    port.noise = true;
+    // every function of device.js, once, with log lines in between
+    const prog = compileProject(newProject(v3), v3).bytes;
+    let r = await dv.getInfo(H);
+    ok(r.app === 'espLadder' && r.usbhttp === true && r.fw === '0.6.0', 'usb: getInfo');
+    r = await dv.sendProgram(H, prog, false, 'My project');
+    ok(r.ok === true && port.requests.some((q) => q.path.startsWith('/api/programbin?name=My%20project') && /^multipart\/form-data;boundary=/.test(q.type)), 'usb: sendProgram goes up as multipart over several 192 byte pieces, with the name percent-encoded');
+    ok(port.lines.some((l) => /^ESPLADDER-HTTP BEGIN \d+ POST \/api\/programbin\?name=My%20project \d+ multipart\/form-data;boundary=\S+$/.test(l)) && port.lines.filter((l) => / DATA /.test(l)).every((l) => Buffer.from(l.split(' ')[4], 'base64').length <= 192), 'usb: the BEGIN line has no spaces in its fields and no DATA piece is over 192 bytes');
+    r = await dv.sendProgram(H, prog, true, 'My project');
+    ok(r.ok === true && r.keep === true, 'usb: a bumpless download');
+    ok((await dv.getState(H)).n > 0 && (await dv.setRun(H, true)).run === true && (await dv.getState(H)).run === true, 'usb: getState and setRun');
+    ok((await dv.setRun(H, false)).run === false, 'usb: setRun stops');
+    r = await dv.setMqtt(H, 'enabled=0\nhost=broker.local\nport=1883\n');
+    ok(r.host === 'broker.local' && (await dv.getMqtt(H)).host === 'broker.local', 'usb: setMqtt and getMqtt');
+    ok((await dv.setMqttTpl(H, 'a/{name}')).ok && await dv.getMqttTpl(H) === 'a/{name}', 'usb: the MQTT template, as text');
+    ok((await dv.setMqttMap(H, 'Motor\nStart\n')).tags === 2, 'usb: setMqttMap');
+    ok((await dv.setForces(H, 'on 1\nf 5 1\n')).ok && (await dv.getForces(H)).includes('f 5 1'), 'usb: setForces and getForces');
+    await dv.setForces(H, 'on 1\n');
+    await jj('/mock/fw?v=0.6.0');
+    const mdev = prog && (await dv.setValue(H, 900, 7));
+    ok(mdev && mdev.ok === true && (await jj('/mock/get?slot=900')).v === 7, 'usb: setValue');
+    ok((await dv.getAp(H)).defaultSsid === 'espLadder-mock' && (await dv.setAp(H, 'mode=0\nssid=Shop\n')).ok, 'usb: getAp and setAp');
+    ok((await dv.setOtaPass(H, '', 'secret')).ok && (await dv.getInfo(H)).otaPass === true && (await dv.setOtaPass(H, 'secret', '')).ok, 'usb: setOtaPass');
+    await dv.setWifi(H, 'Shop Net', 'pa&ss word');
+    ok(port.lines.some((l) => / POST \/api\/wifi\?ssid=Shop%20Net&pass=pa%26ss%20word 0 text\/plain$/.test(l)), 'usb: setWifi (the login is percent-encoded in the path, an empty body gets a type)');
+    ok((await dv.trendStart(H, { every: 1, cap: 300, run: true, slots: [5] })).ok && (await dv.trendGet(H, 0)).nch === 1 && (await dv.trendStop(H)).ok, 'usb: the trend calls');
+    const pj = new Uint8Array(1000).map((_, i) => (i * 7) & 255);
+    ok((await dv.sendProject(H, pj)).ok && Buffer.from(await dv.getProject(H)).equals(Buffer.from(pj)), 'usb: sendProject and getProject give the same bytes back (1000 bytes, 6 pieces out)');
+    await dv.sendProgram(H, prog, false, 'x');
+    ok(await dv.getProject(H) === null, 'usb: a 404 reads as no project copy');
+    const gz = new Uint8Array(3000); gz[0] = 0x1f; gz[1] = 0x8b;
+    ok((await dv.sendEditor(H, gz)).ok && (await dv.removeEditor(H)).ok, 'usb: sendEditor and removeEditor');
+    ok((await dv.restart(H)).rebooting === true, 'usb: restart answers before the board goes');
+    let e0 = null; try { await dv.sendFirmware(H, new Blob([new Uint8Array([0xe9])]), ''); } catch (e) { e0 = e; }
+    ok(e0 && /USB/.test(e0.message), 'usb: the OTA upload says it is not for the cable');
+    // ids: new for every request, in 1 to 65535
+    const ids = port.lines.filter((l) => / BEGIN /.test(l)).map((l) => +l.split(' ')[2]);
+    ok(ids.length > 20 && new Set(ids).size === ids.length && ids.every((i) => i >= 1 && i <= 65535), 'usb: every request has its own id');
+
+    // a lost ACK: the same piece goes again and the board does not add it twice
+    port.requests.length = 0; port.dropAcks = 2;
+    const big = new Uint8Array(1000).map((_, i) => (i * 13 + 5) & 255);
+    ok((await dv.sendProject(H, big)).ok && Buffer.from(await dv.getProject(H)).equals(Buffer.from(big)), 'usb: a lost ACK is sent again and nothing is added twice');
+    ok(port.dropAcks === 0 && port.lines.filter((l) => / DATA /.test(l)).length > Math.ceil(big.length / 192) + 4, 'usb: the piece was really sent again');
+    // a bad crc on a read: asked again, the answer is right
+    port.badCrcOnce = true; const n0 = port.requests.length;
+    ok((await dv.getInfo(H)).fw === '0.6.0' && port.requests.length === n0 + 2, 'usb: a bad crc on a GET is asked for again, once');
+    port.dropPartOnce = true;
+    ok((await dv.getInfo(H)).fw === '0.6.0', 'usb: a lost piece of an answer is asked for again');
+    // a POST that may have run is never sent twice
+    await dv.setRun(H, false); port.requests.length = 0; port.badCrcOnce = true;
+    let e1 = null; try { await dv.setRun(H, true); } catch (e) { e1 = e; }
+    ok(e1 && e1.ran === true && port.requests.filter((q) => q.path === '/api/run').length === 1, 'usb: a POST whose answer was damaged is reported and not repeated');
+    ok((await dv.getInfo(H)).run === true, 'usb: and it did run, once');
+    // a board with older firmware says nothing to these lines, so the call ends in words
+    port.oldFirmware = true; let e2 = null; const t0 = Date.now();
+    try { await ul.request(port, 'GET', '/api/info', { timeout: 300 }); } catch (e) { e2 = e; }
+    ok(e2 && /did not answer/.test(e2.message) && Date.now() - t0 < 4000, 'usb: a board without the lines ends the request in "did not answer"');
+    const ui = await import('../editor/js/usbinfo.js');
+    await ul.release();
+    ok((await ui.usbInfo(port, 3000)).info.usbhttp === undefined, 'usb: the older info line still works (no usbhttp from old firmware)');
+    port.oldFirmware = false;
+    ok((await ui.usbInfo(port, 3000)).info.usbhttp === true, 'usb: the info line of a 0.6.0 board says usbhttp');
+
+    // a board that is still starting (opening the port can restart it): the request waits longer than its own timeout, on one
+    // open port, and a POST with no body still runs once
+    for (const [what, go, hit] of [['GET', () => ul.request(port, 'GET', '/api/info', { timeout: 300 }), '/api/info'], ['POST', () => ul.request(port, 'POST', '/api/restart', { timeout: 300 }), '/api/restart']]) {
+      await ul.release(); ul.setBootMs(6000); port.oldFirmware = true; port.requests.length = 0;
+      const oB = port.opens; setTimeout(() => { port.oldFirmware = false; }, 1500);
+      const a = await go().catch((e) => e);
+      ok(a.status === 200 && port.opens === oB + 1 && (what === 'GET' || port.requests.filter((q) => q.path === hit).length === 1), `usb: a ${what} waits for a board that is still starting, without opening the port again`);
+    }
+    ul.setBootMs(300);
+
+    // unplugged, and plugged in again
+    await dv.getInfo(H);
+    port.unplug();
+    let e3 = null; try { await dv.getInfo(H); } catch (e) { e3 = e; }
+    ok(e3 && !(await sleep(10)), 'usb: an unplugged port fails the request');
+    const o0 = port.opens;
+    port.plug(); await sleep(1200);
+    ok((await dv.getInfo(H)).fw === '0.6.0' && port.opens === o0 + 1, 'usb: the port comes back and the next request opens it again');
+    let e4 = null; try { await dv.getInfo('usb:/dev/cu.gone'); } catch (e) { e4 = e; }
+    ok(e4 && /No USB port/.test(e4.message), 'usb: a port that is not there says so');
+
+    // the port: held while Online, let go after a few idle seconds otherwise, and let go for anything else that opens it
+    await sleep(1300); ul.hold(true);
+    await dv.getInfo(H); await sleep(400);
+    ok(port.isOpen && ul.holding(), 'usb: Online keeps the port open');
+    ul.hold(false); await sleep(400);
+    ok(!port.isOpen, 'usb: it is let go a moment after nothing holds it');
+    await dv.getInfo(H); await ul.release();
+    ok(!port.isOpen, 'usb: release() lets the port go at once');
+    const back = await ul.pause(); const o1 = port.opens;
+    let done = false; const pend = dv.getInfo(H).then((x) => { done = true; return x; });
+    await sleep(300);
+    ok(!done && !port.isOpen && port.opens === o1, 'usb: while paused a request waits and the port stays shut');
+    back();
+    ok((await pend).fw === '0.6.0' && done, 'usb: and goes through when the pause ends');
+    await sleep(400);
+
+    // nothing went to the WiFi address, and the WiFi mock never got a request
+    ok(!seen.some((u) => u.includes(WIFI)), 'usb: no request went to the WiFi address while USB was picked');
+    ok((await realFetch('http://' + WIFI + '/api/info').then((x) => x.json())).hasProgram === false, 'usb: the WiFi board was not touched');
+  } finally { globalThis.fetch = realFetch; await ul.release(); mk.kill(); wifi.kill(); }
+  // the editor: every call to the board goes through the one function that says where it goes
+  const appT = fs.readFileSync(path.join(here, '../editor/js/app.js'), 'utf8'), trT = fs.readFileSync(path.join(here, '../editor/js/trendui.js'), 'utf8');
+  ok(!/dev\.\w+\(project\.deviceHost/.test(appT) && !/dev\.\w+\([a-z]*\.?deviceHost/.test(trT), 'app: no call to the board uses the WiFi address directly');
+  ok((appT.match(/dev\.\w+\(curHost\(\)/g) || []).length > 15 && /host: \(\) => curHost\(\)/.test(appT), 'app: the calls use curHost(), which is usb:<port> when USB is picked');
+  ok(/const usb = !route\.startsWith\('wifi:'\) && !route\.startsWith\('aota:'\);/.test(appT) && !/dev\.setRun\(project\.deviceHost/.test(appT), 'app: Online mode no longer goes to WiFi when USB is picked');
+  ok(/Online over USB needs a newer espLadder\. The program stops during the update\./.test(appT) && /cancel: 'Not now'/.test(appT) && /The board on USB is not answering/.test(appT), 'app: the words for older firmware and for a board that stops answering');
+  ok(!/need a Download over WiFi/.test(appT), 'app: the Console no longer says the copy, forces and MQTT map need WiFi');
 }
 
 // ---- forces (editor/js/force.js, editor/js/vm.js applyForces, firmware lvm_apply_forces) ----
@@ -2580,6 +2868,28 @@ if (gpp.status === 0) {
   }
 }
 
+// ---- web requests over USB: the lines, base64, offsets, crc and the answer header (usbhttp.h) ----
+if (gpp.status === 0) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'usbhttp-'));
+  const exe = path.join(d, 'usbhttp_host');
+  const b = spawnSync('g++', ['-Wall', '-Wextra', '-I', path.join(here, '../firmware/src'), '-o', exe, path.join(here, 'usbhttp_host.cpp')], { encoding: 'utf8' });
+  ok(b.status === 0 && !b.stderr, 'the USB web request code compiles without warnings: ' + b.stderr.slice(0, 600));
+  if (b.status === 0) {
+    const out = spawnSync(exe, [], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+    const failed = out.filter((l) => l.startsWith('FAIL'));
+    ok(failed.length === 0, 'USB web requests, every host check passes: ' + failed.join('; '));
+    ok(out.filter((l) => l.startsWith('ok')).length >= 60 && out[out.length - 1] === 'ALL OK', 'USB web requests: all the host checks ran (' + out.filter((l) => l.startsWith('ok')).length + ')');
+  }
+  // the crc in the format is the one the editor uses
+  ok(crc32(new TextEncoder().encode('123456789')) === 0xcbf43926, 'the editor crc32 gives the check value the board test uses');
+}
+// the firmware says it has it, and carries it on the lines
+{
+  const mainCpp = fs.readFileSync(path.join(here, '../firmware/src/main.cpp'), 'utf8');
+  ok(/#define FW_VERSION "0\.6\.0"/.test(mainCpp), 'the firmware is 0.6.0');
+  ok(/\\"usbhttp\\":true/.test(mainCpp), '/api/info says usbhttp:true');
+}
+
 // ---- lost chips, two chips on one bus, and the retain timing (ticket 9) ----
 if (gpp.status === 0) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pinlost-'));
@@ -2993,6 +3303,90 @@ if (gpp.status === 0) {
   ok(/"order": "rgb"/.test(sk) && /pulse out tag, about 1000 Hz/.test(sk) && /esp32-s3-devkitc-1/.test(sk) && /RO1/.test(sk) && !/RELAY1/.test(sk), 'the board skill has order, the buzzer warning, the generic PlatformIO board and RO1');
   ok(/three groups/i.test(rd('docs/setup-flow-design.md')) && /three groups/i.test(rd('docs/library-design.md')) && /order/.test(rd('docs/library-design.md')), 'the design docs describe the three groups of pins, the light rule and order');
   ok(/RO1 to RO8/.test(rd('TODO.md')) && /39/.test(rd('TODO.md')), 'the Waveshare list in TODO.md has the new names and the reset pin');
+}
+
+// ---- the Console clears its own errors (editor/js/conlog.js) and the small notes (ticket 6 of docs/usb-everywhere-tickets.md) ----
+{
+  const cl = await import('../editor/js/conlog.js');
+  const L = (level, msg, key) => ({ level, msg, key: key || '' });
+  let a = [];
+  a = cl.add(a, L('error', 'Build failed', 'download'));
+  a = cl.add(a, L('error', 'Upload failed', 'download'));
+  ok(a.length === 1 && a[0].msg === 'Upload failed', 'a new line with a key replaces the old line with that key');
+  a = cl.add(a, L('error', 'No answer', 'board'));
+  a = cl.add(a, L('info', 'Sent 10 bytes'));
+  a = cl.add(a, L('info', 'Sent 10 bytes'));
+  ok(a.length === 4, 'lines with no key are all kept');
+  ok(cl.errorCount(a) === 2 && cl.errorCount(a, 3) === 5, 'the count is the errors still there, plus the ones the program shows');
+  const before = JSON.stringify(a);
+  const b = cl.clear(a, 'download');
+  ok(JSON.stringify(a) === before, 'clear does not change the list it was given');
+  ok(b.length === 3 && !b.some((l) => l.key === 'download') && b.some((l) => l.key === 'board'), 'clear removes only the lines with that key');
+  ok(cl.clear(a, ['download', 'board']).length === 2, 'clear takes a list of keys');
+  ok(cl.clear(a, 'nothing').length === a.length && cl.clear(a, '').length === a.length, 'clearing a key nobody used, or an empty key, removes nothing');
+  let c = cl.add(cl.add([], L('error', 'IO1 is not answering', 'lib:IO1')), L('error', 'IO2 is not answering', 'lib:IO2'));
+  c = cl.clear(c, 'lib:IO1');
+  ok(c.length === 1 && c[0].msg.startsWith('IO2'), 'IO1 is back clears IO1 and not IO2');
+  let d = cl.add(cl.add([], L('error', 'Could not open the folder')), L('error', 'No answer', 'board'));
+  d = cl.settle(d);
+  ok(d[0].level === 'info' && d[0].msg === 'Could not open the folder', 'an error with no key becomes a plain grey line, its words kept');
+  ok(d[1].level === 'error' && cl.errorCount(d) === 1, 'an error with a key stays an error until it is cleared');
+  ok(cl.settle(cl.add([], L('warn', 'careful')))[0].level === 'warn', 'a warning stays a warning');
+  let m = []; for (let i = 0; i < 205; i++) m = cl.add(m, L('info', 'n' + i));
+  ok(m.length === 200 && m[0].msg === 'n5', 'the log keeps the last 200 lines');
+
+  const rd = (f) => fs.readFileSync(path.join(here, '..', f), 'utf8');
+  const app = rd('editor/js/app.js'), html = rd('editor/index.html'), css = rd('editor/style.css');
+  ok(/label: `Forces\.\.\.\$\{nForced/.test(app) && !/label: 'Force list\.\.\.'/.test(app) && !/label: 'Remove all forces'/.test(app) && !/label: `Forces enabled/.test(app), 'the Controller menu has one Forces entry');
+  ok(/id="forceOn"/.test(app) && /data-act="forceclear"/.test(app) && /Force list|forcepage/.test(app), 'the Forces page still has enabled, add and remove all');
+  ok(/<p class="muted small boardnote">A board is a definition/.test(html) && html.indexOf('boardnote') > html.indexOf('btnBoardSkill'), 'the board text is its own paragraph under the buttons');
+  const libs = app.slice(app.indexOf('function renderLibs()'), app.indexOf('async function libEnvOk'));
+  ok(!/libDir\(\)/.test(libs) && !/Open folder/.test(libs), 'the Library Manager page no longer shows the folder');
+  const prefs = app.slice(app.indexOf('function openPrefs()'), app.indexOf('// ---------- menu bar'));
+  ok(/Library folder/.test(prefs) && /Open folder/.test(prefs) && /libDir\(\)/.test(prefs), 'Preferences shows the library folder and Open folder');
+  ok(!/first build (can|takes)/i.test(app) && !/a few minutes/.test(app) && /The first download takes a little longer\./.test(app) && /first download takes a little longer/.test(rd('editor/js/start.js')), 'the first download wording is the same everywhere');
+  ok(/\.regtag \{[^}]*margin-left/.test(css), 'small labels get their gap from the styles');
+  ok(!/<\/b> <span class="regtag/.test(app + html), 'no label is spaced from its text by a typed space');
+}
+
+// ---- a timer bit on a contact is not drawn as a missing tag ----
+{
+  const { renderRung } = await import('../editor/js/render.js');
+  const p = emptyProject(null); p.tags = [{ name: 'T1', type: 'TIMER', kind: 'memory', preset: 100 }];
+  const draw = (tag) => { p.programs = [{ name: 'Main', mode: 'scan', intervalMs: 100, rungs: [{ comment: '', elements: [{ t: 'XIC', tag }] }] }]; p.rungs = p.programs[0].rungs; return renderRung(p, 0, {}); };
+  ok(!/tagname missing/.test(draw('T1.DN')) && !/tagname missing/.test(draw('T1.TT')), 'T1.DN and T1.TT on a contact are drawn as known tags');
+  ok(/tagname missing/.test(draw('T1.XX')) && /tagname missing/.test(draw('Nope')), 'an unknown bit or tag is still drawn as missing');
+}
+
+// ---- the board form (ticket 5) ----
+{
+  const { formHtml, newBoardDef, idFromName, parseBoardText, boardText, errorKey, TEMPLATE_CHIPS } = await import('../editor/js/boardform.js');
+  const defs = [...JSON.parse(fs.readFileSync(path.join(here, 'fixtures/boards.json'), 'utf8')).boards, JSON.parse(fs.readFileSync(path.join(here, 'fixtures/waveshare_s3_poe_8di_8ro.json'), 'utf8'))];
+  for (const d of defs) {
+    const before = JSON.stringify(d);
+    const html = formHtml(JSON.parse(before), false);
+    ok(html.includes(`value="${d.name.replace(/"/g, '&quot;')}"`) && JSON.stringify(d) === before, `${d.id}: the form draws and does not change the definition`);
+    // opening and saving without a change: JSON view to the object and back, then checkBoard and the saved copy are the same
+    const back = parseBoardText(boardText(d)).def;
+    ok(JSON.stringify(back) === before && JSON.stringify(boardSource(checkBoard(back).board)) === JSON.stringify(boardSource(checkBoard(d).board)), `${d.id}: opening and saving without a change gives the same definition`);
+  }
+  ok(parseBoardText('```json\n{"a":1}\n```').def.a === 1 && /not valid JSON/.test(parseBoardText('{ nope').error) && /JSON object/.test(parseBoardText('[1]').error), 'JSON text: a fence is taken off, bad text says why');
+  ok(TEMPLATE_CHIPS.join() === 'ESP32,ESP32-S3,ESP32-C3,ESP32-C6', 'the new board chips are ESP32, S3, C3 and C6');
+  for (const c of TEMPLATE_CHIPS) {
+    const t = { ...newBoardDef(c), name: 'My test board', id: 'my_test_board' };
+    const r = checkBoard(t);
+    ok(r.errors.length === 0, `new ${c} board passes checkBoard: ${r.errors.join('; ')}`);
+    const all = [...t.pins, ...t.reserved].map((p) => p.pin);
+    ok(new Set(all).size === all.length && t.reserved.length > 0 && t.pins.some((p) => p.warn), `new ${c} board: no pin twice, has reserved pins and boot warnings`);
+  }
+  for (const [c, want] of [['ESP32', 0], ['ESP32-S3', 0], ['ESP32-C3', 1], ['ESP32-C6', 1]]) {
+    const b = checkBoard({ ...newBoardDef(c), name: 'T', id: 'my_test_board' }).board, n = (x) => (boardIni(x).match(/-DARDUINO_USB_MODE=1/g) || []).length;
+    ok(n(b) === want && n({ ...b, pio: { ...b.pio, flags: [...b.pio.flags, '-DARDUINO_USB_MODE=1'] } }) === 1, `the ${c} build says which USB port Serial is on ${want ? 'once' : 'only when the definition does'}`);
+  }
+  ok(newBoardDef('ESP32').pins.filter((p) => p.caps === 'i').map((p) => p.pin).join() === '34,35,36,39' && newBoardDef('ESP32-C6').pio.platform.includes('pioarduino'), 'chip facts: ESP32 input only pins, C6 on the pioarduino platform');
+  ok(idFromName('Waveshare S3 PoE (8 in)') === 'waveshare_s3_poe_8_in' && idFromName('A') === 'a_board' && idFromName('  ') === '' && idFromName('Mine', (x) => x === 'mine') === 'mine_2', 'the id is made from the name');
+  ok(errorKey('"name" is missing or too long') === 'name' && errorKey('pins[3] needs a "pin" number from 0 to 54') === 'pin:3' && errorKey('pins pin 12: "caps" must be "io", "i" or "o"') === 'pinno:12'
+    && errorKey('"ethernet.cs" must be a GPIO number') === 'eth.cs' && errorKey('requires "tca9554" pins[0]: "ch" is the pin\'s place') === 'reqid:tca9554' && errorKey('"id" needs 3 to 40', true) === 'name' && errorKey('"id" needs 3 to 40') === null, 'errors find their field');
 }
 
 console.log(`${passes} passed, ${fails} failed`);

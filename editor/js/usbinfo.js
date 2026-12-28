@@ -64,7 +64,8 @@ async function ask(port, line, kind, timeoutMs) {
 
 // { ok: true, info } with the board's /api/info fields; { ok: false, silent: true } when nothing espLadder answered
 // (a blank board, other firmware, or espLadder older than USB_INFO_FW); { ok: false, text } when the port could not be used.
-export async function usbInfo(port, timeoutMs = 6000) {
+// The wait is longer than a board needs to start (about 7 s with Ethernet).
+export async function usbInfo(port, timeoutMs = 10000) {
   if (!port) return { ok: false, text: 'No port was picked.' };
   try {
     const r = await ask(port, usbInfoLine(), 'INFO', timeoutMs);

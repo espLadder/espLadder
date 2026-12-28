@@ -38,6 +38,7 @@ export const ERR_TEXT = {
   format: 'The board could not read the line. Try again.',
   ssid: 'The board refused the WiFi name (1 to 32 bytes).',
   password: 'The board refused the password (8 to 63 characters, or empty).',
+  store: 'The board could not save the login. Try again.',
 };
 
 export const usbWifiSupported = serialSupported;

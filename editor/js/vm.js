@@ -96,7 +96,7 @@ export function scan(pkg, dt, rt, elapsedMs, hooks) {
           break;
         }
         case OPS.CLR: { if (acc) wr(code, pc, 0, false); pc += 5; break; }
-        case OPS.TON: case OPS.TOF: case OPS.RTO: {
+        case OPS.TON: case OPS.TOF: case OPS.RTO: case OPS.TP: {
           const b = code[pc] | (code[pc + 1] << 8); pc += 2;
           const PRE = b, ACC = b + 1, EN = b + 2, TT = b + 3, DN = b + 4;
           if (op === OPS.TON) {
@@ -114,12 +114,19 @@ export function scan(pkg, dt, rt, elapsedMs, hooks) {
                 if (dt[ACC] >= dt[PRE]) { dt[DN] = 0; dt[TT] = 0; } else dt[TT] = 1;
               } else dt[TT] = 0;
             }
-          } else {
+          } else if (op === OPS.RTO) {
             if (acc) {
               dt[EN] = 1;
               if (dt[ACC] < dt[PRE]) dt[ACC] = Math.min(dt[PRE], dt[ACC] + dtMs);
               dt[TT] = dt[ACC] < dt[PRE] ? 1 : 0; dt[DN] = dt[ACC] >= dt[PRE] ? 1 : 0;
             } else { dt[EN] = 0; dt[TT] = 0; }
+          } else {
+            // TP: .TT is the pulse, .EN the rung of the last scan (a new edge is EN 0 then rung true)
+            const prev = dt[EN]; dt[EN] = acc ? 1 : 0;
+            if (dt[TT]) { if (dt[ACC] >= dt[PRE]) dt[TT] = 0; else dt[ACC] = Math.min(dt[PRE], dt[ACC] + dtMs); }
+            if (!dt[TT] && acc && !prev && dt[PRE] > 0) { dt[TT] = 1; dt[ACC] = Math.min(dt[PRE], dtMs); }
+            if (dt[TT]) dt[DN] = 0;
+            else { dt[DN] = acc && dt[PRE] > 0 ? 1 : 0; dt[ACC] = dt[DN] ? dt[PRE] : 0; }
           }
           break;
         }
@@ -140,6 +147,7 @@ export function scan(pkg, dt, rt, elapsedMs, hooks) {
           if (acc) {
             dt[b + 1] = 0;
             if (kind === 0) { dt[b + 2] = 0; dt[b + 3] = 0; dt[b + 4] = 0; }
+            else if (kind === 2) { dt[b + 3] = 0; dt[b + 4] = 0; }   // a TP tag: .EN stays, so a held rung is not a new edge
             else { dt[b + 2] = 0; dt[b + 3] = 0; dt[b + 4] = 0; dt[b + 5] = 0; dt[b + 6] = 0; }
           }
           break;

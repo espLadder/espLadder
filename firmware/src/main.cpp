@@ -9,6 +9,12 @@
 #include <Update.h>
 #include <esp_system.h>
 #include <esp_freertos_hooks.h>
+#include <WiFiClient.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+#include <esp_netif.h>
+#else
+#include <tcpip_adapter.h>
+#endif
 #include "board.h"
 #if BOARD_NET_ETH
 #include <ETH.h>
@@ -21,10 +27,16 @@
 #include "mqtt.h"
 #include "trend_core.h"
 #include "load_core.h"
+#include "usbhttp.h"
+// Serial is the chip's own USB port (S3, C3, C6 and the like), not a UART or the USB-OTG one
+#if ESP_ARDUINO_VERSION_MAJOR >= 3 && SOC_USB_SERIAL_JTAG_SUPPORTED && ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+#define USB_KICK 1
+#include "hal/usb_serial_jtag_ll.h"
+#endif
 #include "embedded_program.h"  // empty unless the editor exported a project or built a binary
 #include "lib_glue.h"  // generated: which libraries this firmware contains (LIB_JSON)
 
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.6.0"
 #define PROGRAM_PATH "/program.ldr"
 #define FORCE_PATH "/forces.txt"
 #define PROJECT_PATH "/project.bin"  // the editor's project file, see "stored project" below
@@ -50,7 +62,9 @@ static WebServer server(80);
 static char devName[24] = "espLadder";  // espLadder-xxxxxx (last 3 MAC bytes), set in startNetwork()
 static Preferences prefs;
 static bool apMode = false;
-static bool netUp = false;     // a network interface was started (the board definition lists one), so the web server runs
+static bool netUp = false;     // a network interface was started (the board definition lists one): the web server serves it, MQTT runs
+static volatile bool uhActive = false;   // a web request that came over USB is in progress (see "web requests over USB")
+static bool webOnly = false;   // no network in the board definition: the web server still runs, for requests that come over USB (127.0.0.1)
 #if BOARD_NET_ETH
 static volatile bool ethUp = false;  // wired Ethernet has an address
 #endif
@@ -133,12 +147,16 @@ static String bytesToHex(const uint8_t* b, size_t n) {
 // A pin entry of the program is a GPIO of the board (source 0) or a pin a library supplies (source 1), see ladder_vm.h.
 // Library pins are read once before a scan and written once after it, a chip at a time (pinrt_core.h), not one pin at a time.
 // espLadder owns the I2C bus and hands it to the libraries: they never start Wire themselves.
-// Two I2C buses at most (one on the ESP32-C3 and C6: SOC_I2C_NUM), 400 kHz, a 10 ms timeout, and one lock per bus held for one
+// Two I2C buses at most (one on the ESP32-C3 and C6: SOC_HP_I2C_NUM; SOC_I2C_NUM also counts the C6's low power one, which Wire does not drive), 400 kHz, a 10 ms timeout, and one lock per bus held for one
 // transfer at a time, so the scan and the background retry of a lost chip never mix two transfers on the wires.
-#ifndef SOC_I2C_NUM
-  #define SOC_I2C_NUM 1
+#if defined(SOC_HP_I2C_NUM)
+  #define I2C_BUSES SOC_HP_I2C_NUM
+#elif defined(SOC_I2C_NUM)
+  #define I2C_BUSES SOC_I2C_NUM
+#else
+  #define I2C_BUSES 1
 #endif
-#if SOC_I2C_NUM > 1
+#if I2C_BUSES > 1
   #define PIN_BUSES 2
   #define WIRE_SECOND (&Wire1)
 #else
@@ -497,6 +515,14 @@ static void ladderTask(void*) {
 }
 
 // ---------- web API ----------
+// A route that restarts the board has sent its answer. A request that came over USB still has to carry that answer to the
+// computer, so wait for it (the answer is a few lines) before the restart.
+static void restartSoon(uint32_t ms) {
+  delay(ms);
+  for (uint32_t t = millis(); uhActive && millis() - t < 3000;) delay(10);
+  Serial.flush();
+  ESP.restart();
+}
 static void cors() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Private-Network", "true");
@@ -568,15 +594,13 @@ static void handleOtaUpload() {
 static void handleOtaDone() {
   if (!otaOk) { sendJson(400, "{\"ok\":false,\"err\":\"" + (otaErr.length() ? otaErr : String("no file")) + "\"}"); return; }
   sendJson(200, "{\"ok\":true,\"rebooting\":true}");
-  delay(300);
-  ESP.restart();
+  restartSoon(300);
 }
 // ---------- restart: POST /api/restart ----------
 static void handleRestart() {
   cors();
   sendJson(200, "{\"ok\":true,\"rebooting\":true}");
-  delay(300);
-  ESP.restart();
+  restartSoon(300);
 }
 // ---------- Update page: GET /update (pick a firmware .bin and upload it, no editor needed) ----------
 static const char UPDATE_PAGE[] PROGMEM = R"UPD(<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>espLadder update</title>
@@ -670,7 +694,7 @@ static String infoJson() {
              "\",\"ap\":" + (apMode ? "true" : "false") + ",\"apmode\":" + String(apCfgMode) + ",\"apssid\":\"" + apName + "\",\"apip\":\"" + (((int)WiFi.getMode() & (int)WIFI_MODE_AP) ? WiFi.softAPIP().toString() : String("")) + "\",\"host\":\"" + hostName + "\",\"run\":" + (running ? "true" : "false") +
              ",\"mqtt\":{\"on\":" + String(mqtt_enabled() ? "true" : "false") + ",\"connected\":" + String(mqtt_connected() ? "true" : "false") + "},\"otaPass\":" + String(otaPassSet() ? "true" : "false") + ",\"libs\":" LIB_JSON ",\"hasProgram\":" + (progValid ? "true" : "false") + ",\"scanMs\":" + String(progValid ? prog.scanMs : 0) +
              ",\"forces\":" + String(nForces) + ",\"forcesOn\":" + (forcesOn ? "true" : "false") + ",\"proj\":" + String(projectSize()) + ",\"ed\":" + String(editorSize()) + ",\"fsFree\":" + String(fsFree()) +
-             ",\"crc\":" + String(progCrc) + ",\"mac\":\"" + macString() + "\",\"net\":\"" + (BOARD_NET_WIFI ? (BOARD_NET_ETH ? "wifi,ethernet" : "wifi") : (BOARD_NET_ETH ? "ethernet" : "")) + "\",\"freeHeap\":" + String(ESP.getFreeHeap()) + ",\"maxAlloc\":" + String(ESP.getMaxAllocHeap()) + ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"uptime\":" + String(millis() / 1000) + ",\"reset\":\"" + resetReasonName() + "\"" + wifiInfo() + "}";
+             ",\"crc\":" + String(progCrc) + ",\"mac\":\"" + macString() + "\",\"net\":\"" + (BOARD_NET_WIFI ? (BOARD_NET_ETH ? "wifi,ethernet" : "wifi") : (BOARD_NET_ETH ? "ethernet" : "")) + "\",\"freeHeap\":" + String(ESP.getFreeHeap()) + ",\"maxAlloc\":" + String(ESP.getMaxAllocHeap()) + ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"uptime\":" + String(millis() / 1000) + ",\"reset\":\"" + resetReasonName() + "\",\"usbhttp\":true" + wifiInfo() + "}";
   return s;
 }
 static void handleInfo() { sendJson(200, infoJson()); }
@@ -1016,10 +1040,12 @@ static void serialWifiLine(String line) {
   if (ph != "-" && !hexDecode(ph, pass)) { Serial.println("ESPLADDER-WIFI ERR format"); return; }
   if (ssid.length() < 1 || ssid.length() > 32) { Serial.println("ESPLADDER-WIFI ERR ssid"); return; }
   if (pass.length() && (pass.length() < 8 || pass.length() > 63)) { Serial.println("ESPLADDER-WIFI ERR password"); return; }
-  prefs.begin("net", false);
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.end();
+  // Its own Preferences object: the shared `prefs` is also used by the web server's task, and begin() on a handle that
+  // is already open does nothing, so the login would be dropped while the answer still said OK. Read back before OK.
+  Preferences np;
+  bool saved = np.begin("net", false);
+  if (saved) { np.putString("ssid", ssid); np.putString("pass", pass); saved = np.getString("ssid", "") == ssid && np.getString("pass", "") == pass; np.end(); }
+  if (!saved) { Serial.println("ESPLADDER-WIFI ERR store"); return; }
   Serial.println("ESPLADDER-WIFI OK");
   Serial.flush();
   delay(300);
@@ -1126,6 +1152,98 @@ static void serialProjLine(String rest) {
   hx[2 * got] = 0;
   Serial.print("ESPLADDER-PROJ DATA "); Serial.print((unsigned)off); Serial.print(' '); Serial.println(hx);
 }
+// ---------- web requests over USB ----------
+// ESPLADDER-HTTP lines (the format is in usbhttp.h) carry a web request to this board's own web server through a socket to
+// 127.0.0.1, so every route works over USB with no change to its handler. The handlers run in netTask as for any client:
+// loop() only moves bytes, in small steps that never wait for the server, so MQTT, the status light and the retain save keep
+// running. Nothing is held whole: a chunk of the body goes straight on, the answer leaves in parts.
+static UhReq uh;
+static UhResp uhResp;
+static UhBody uhBody;
+static WiFiClient uhCli;
+static bool uhHead = false;      // the RES line went out
+static size_t uhTxCap = 0;       // the most Serial can hold when empty (0: it does not say)
+static char uhOut[UH_OUT_MAX];   // only loop() writes lines
+// Room in the serial send buffer. When the computer stops reading, the buffer fills and the request waits (and times out)
+// instead of blocking the board.
+static bool uhRoom(size_t n) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  size_t need = n < uhTxCap ? n : uhTxCap;
+  return (size_t)Serial.availableForWrite() >= need;
+#else
+  (void)n;
+  return true;
+#endif
+}
+// A line goes out in one write, so a log line from another task cannot land in the middle of it.
+static void uhSend(size_t n) { if (n && uhRoom(n)) Serial.write((const uint8_t*)uhOut, n); }
+static void uhEmit(void*, uint32_t off, const uint8_t* p, size_t n) { uhSend(uh_l_part(uh.id, off, p, n, uhOut)); }
+static void uhEnd() { uhCli.stop(); uh_reset(uh); uhActive = false; }
+static void uhFail(const char* word) { uhSend(uh_l_err(uh.id, word, uhOut)); uhEnd(); }
+static void uhReply(const UhAct& a) {
+  if (a.reply == UH_A_READY) uhSend(uh_l_ready(a.id, uhOut));
+  else if (a.reply == UH_A_ACK) uhSend(uh_l_ack(a.id, a.n, uhOut));
+  else if (a.reply == UH_A_ERR) uhSend(uh_l_err(a.id, a.err, uhOut));
+}
+static bool uhStart() {   // connect and send the head. False: the request is over (ERR sent)
+  uhCli.stop();
+  uh_resp_reset(uhResp); uh_body_reset(uhBody); uhHead = false;
+  if (!(netUp || webOnly)) { uhFail("server"); return false; }
+  if (!uhCli.connect(IPAddress(127, 0, 0, 1), 80, 1000)) { uhFail("server"); return false; }
+  uhCli.setNoDelay(true);
+  char h[UH_PATH_MAX + UH_TYPE_MAX + 128];
+  size_t n = uh_head(uh, h, sizeof h);
+  if (!n) { uhFail("format"); return false; }
+  if (uhCli.write((const uint8_t*)h, n) != n) { uhFail("server"); return false; }
+  return true;
+}
+static void uhLine(const char* l, size_t n) {
+  UhMsg m;
+  if (uh_parse(l, n, m) == UH_L_OTHER) return;
+  UhAct a;
+  uh_line(uh, m, millis(), a);
+  if (a.dropOld) uhCli.stop();
+  if (a.start) { uhActive = true; if (!uhStart()) return; }
+  if (a.fwdN && uhCli.write(a.fwd, a.fwdN) != a.fwdN) { uhFail("server"); return; }
+  uhReply(a);
+  uhActive = uh.st != UH_IDLE;
+}
+// Called from loop(): bring the answer back, a part at a time, and drop a request that went quiet.
+static void uhStep() {
+  if (uh.st == UH_IDLE) return;
+  uint32_t now = millis();
+  UhAct a;
+  if (uh_tick(uh, now, a)) { uhCli.stop(); uhReply(a); uhActive = false; return; }
+  if (uh.st != UH_RUN) return;
+  for (int round = 0; round < 6; round++) {
+    if (!uhRoom(2 * UH_OUT_MAX)) return;   // RES and a part, or the last part and DONE
+    int av = uhCli.available();
+    bool over = uhHead && uhResp.hasLen && uhBody.total >= uhResp.len;
+    if (av > 0 && !over) {
+      uint8_t t[UH_PART_MAX];
+      size_t n = (size_t)av < sizeof t ? (size_t)av : sizeof t;
+      if (uhHead && n > UH_PART_MAX - uhBody.n) n = UH_PART_MAX - uhBody.n;   // at most one part comes out of one read
+      int got = uhCli.read(t, n);
+      if (got <= 0) return;
+      uh.last = now;
+      const uint8_t* b = nullptr; size_t bn = 0;
+      int q = uh_resp_feed(uhResp, t, (size_t)got, &b, &bn);
+      if (q == UH_R_BAD) { uhFail("server"); return; }
+      if (q == UH_R_HEAD) { uhHead = true; uhSend(uh_l_res(uh.id, uhResp.status, uhResp.type, uhOut)); }
+      if (q == UH_R_HEAD || q == UH_R_BODY) uh_body_add(uhBody, b, bn, uhEmit, nullptr);
+      continue;
+    }
+    over = uhHead && uhResp.hasLen && uhBody.total >= uhResp.len;
+    if (over || (av <= 0 && !uhCli.connected())) {
+      if (!uhHead) { uhFail("server"); return; }
+      uh_body_flush(uhBody, uhEmit, nullptr);
+      uhSend(uh_l_done(uh.id, uhBody.total, uhBody.crc, uhOut));
+      uhEnd();
+      return;
+    }
+    return;   // the server has not answered yet
+  }
+}
 // USB without a network: the same facts as GET /api/info, and run or stop.
 //   ESPLADDER-INFO        -> ESPLADDER-INFO {json}
 //   ESPLADDER-RUN 0|1     -> ESPLADDER-RUN OK 0|1
@@ -1137,13 +1255,40 @@ static void serialLine(String l) {
   else if (l.startsWith("ESPLADDER-PROJ ")) serialProjLine(l.substring(15));
   else serialWifiLine(l);
 }
+// The serial buffers are made bigger before Serial starts: a whole line has to fit in the receive buffer between two looks of
+// loop(), and a few answer lines in the send buffer. Not every Serial class has both calls, so the ones it lacks are skipped.
+template <class S> static auto uhRx(S& s, size_t n, int) -> decltype(s.setRxBufferSize(n), void()) { s.setRxBufferSize(n); }
+template <class S> static void uhRx(S&, size_t, long) {}
+template <class S> static auto uhTx(S& s, size_t n, int) -> decltype(s.setTxBufferSize(n), void()) { s.setTxBufferSize(n); }
+template <class S> static void uhTx(S&, size_t, long) {}
+static void uhSetBuffers() { uhRx(Serial, 2048, 0); uhTx(Serial, 2048, 0); }
+// The core's USB driver can miss the "sent" interrupt, and then a finished line stays in the send buffer until something else is
+// written (seen on a real S3: one write in three stalled). loop() asks for the interrupt again while bytes are waiting.
+static void usbKick() {
+#ifdef USB_KICK
+  if (uhTxCap && (size_t)Serial.availableForWrite() < uhTxCap) {
+    usb_serial_jtag_ll_txfifo_flush();
+    usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+  }
+#endif
+}
 static void serialPoll() {
-  static String line;
+  static char line[UH_LINE_MAX + 1];   // the longest line is a web request line (usbhttp.h)
+  static size_t ln = 0;
+  static bool over = false;            // the line is too long: skip the rest of it
   if (spBuf && millis() - spLast > 10000) spDrop();
   while (Serial.available()) {
     char c = (char)Serial.read();
-    if (c == '\n' || c == '\r') { String l = line; line = ""; if (l.length()) serialLine(l); continue; }
-    if (line.length() < 300) line += c; else line = "";   // far longer than a valid line: drop it
+    if (c == '\n' || c == '\r') {
+      size_t n = ln; ln = 0;
+      if (over) { over = false; continue; }
+      if (!n) continue;
+      line[n] = 0;
+      if (n >= sizeof(UH_PREFIX) - 1 && !memcmp(line, UH_PREFIX, sizeof(UH_PREFIX) - 1)) uhLine(line, n);
+      else serialLine(String(line));
+      continue;
+    }
+    if (ln < UH_LINE_MAX) line[ln++] = c; else over = true;   // far longer than a valid line: drop it
   }
 }
 static void handleWifi() {
@@ -1158,8 +1303,7 @@ static void handleWifi() {
   prefs.putString("pass", pass);
   prefs.end();
   sendJson(200, "{\"ok\":true,\"note\":\"restarting\"}");
-  delay(500);
-  ESP.restart();
+  restartSoon(500);
 }
 // ---------- own network (access point) settings: GET/POST /api/ap, EMBED_AP from a built .bin ----------
 static bool okText(const String& s, size_t mn, size_t mx) {
@@ -1283,8 +1427,7 @@ static void handleApPost() {
   String err = applyApText(server.arg("plain"));
   if (err.length()) { sendJson(400, "{\"ok\":false,\"err\":\"" + err + "\"}"); return; }
   sendJson(200, "{\"ok\":true,\"note\":\"restarting\"}");
-  delay(500);
-  ESP.restart();
+  restartSoon(500);
 }
 static void handleRoot() {
   // With the editor on the board, the page the board serves IS the editor (same address, so no CORS and no PC).
@@ -1318,7 +1461,7 @@ static void handleNotFound() {
 }
 static void netTask(void*) {
   for (;;) {
-    if (!netUp) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+    if (!netUp && !webOnly) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
     server.handleClient();
     if (dnsOn) dnsServer.processNextRequest();
     vTaskDelay(pdMS_TO_TICKS(2));
@@ -1392,7 +1535,15 @@ static void startNetwork() {
   snprintf(nm, sizeof nm, "espLadder-%02X%02X", (int)((em >> 32) & 0xff), (int)((em >> 40) & 0xff));
 #if !BOARD_HAS_NET
   (void)ssid; (void)pass; (void)aIp; (void)aFix; (void)nm;
-  return;  // no network in the board definition: USB only
+  // No network in the board definition: USB only. The network stack still starts, with no WiFi and no Ethernet, so 127.0.0.1
+  // works and the web server can answer requests that come over USB. The board is on no network and offers nothing on one.
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  esp_netif_init();
+#else
+  tcpip_adapter_init();
+#endif
+  webOnly = true;
+  return;
 #else
 #if BOARD_NET_ETH
   startEthernet();
@@ -1489,7 +1640,9 @@ static void statusLed() {}
 #endif
 
 void setup() {
+  uhSetBuffers();
   Serial.begin(115200);
+  uhTxCap = (size_t)Serial.availableForWrite();
   progLock = xSemaphoreCreateMutex();
   pinLock = xSemaphoreCreateRecursiveMutex();
   memset(&prog, 0, sizeof(prog));
@@ -1555,7 +1708,7 @@ void setup() {
   server.on("/api/ap", HTTP_POST, handleApPost);
   server.on("/api/restart", HTTP_POST, handleRestart);
   server.onNotFound(handleNotFound);
-  if (netUp) server.begin();
+  if (netUp || webOnly) server.begin();
 
   lvm_set_clock([]() -> uint32_t { return (uint32_t)micros(); });
   xTaskCreatePinnedToCore(ladderTask, "ladder", 8192, nullptr, 5, nullptr, 1);
@@ -1569,9 +1722,11 @@ void setup() {
 void loop() {
   if (netUp) mqtt_loop();
   serialPoll();
+  uhStep();
+  usbKick();
   statusLed();
   static uint32_t lastSlow = 0;
   if (millis() - lastSlow > 1000) { lastSlow = millis(); updateSlowDevTags(); }
   saveRetain();
-  delay(spBuf || millis() - prLast < 3000 ? 1 : 20);   // a program is arriving, or the project is being read, over USB: poll the serial port quickly
+  delay(spBuf || millis() - prLast < 3000 || uh.st != UH_IDLE ? 1 : 20);   // a program is arriving, or the project is being read, or a web request is going, over USB: poll the serial port quickly
 }

@@ -1,6 +1,6 @@
 // Power flow evaluation for live highlighting. Works on the element tree and the
 // current data table, so it mirrors what the VM computed during the scan.
-import { tagSlot, parseRef, tagByName } from './model.js';
+import { tagSlot, parseRef, tagByName, TIMERS } from './model.js';
 
 // Current value of an operand text (number, tag or Tag.MEMBER), or null when it does not resolve.
 export function valueOf(project, dt, text) {
@@ -56,7 +56,7 @@ export function flowRung(project, rung, rungIdx, dt) {
       map.set(key, { in: inp, out: inp, vals: { a: valueOf(project, dt, el.a), inLo: valueOf(project, dt, el.inLo), inHi: valueOf(project, dt, el.inHi), outLo: valueOf(project, dt, el.outLo), outHi: valueOf(project, dt, el.outHi), dest: valueOf(project, dt, el.dest) } });
       return inp;
     }
-    if (['TON', 'TOF', 'RTO', 'CTU', 'CTD', 'RES'].includes(el.t)) {
+    if ([...TIMERS, 'CTU', 'CTD', 'RES'].includes(el.t)) {
       const base = el.tag ? tagSlot(project, el.tag) : -1;
       const ok = base >= 0 && ['TIMER', 'COUNTER'].includes(tagByName(project, el.tag)?.type);
       map.set(key, { in: inp, out: inp, bit: ok ? !!dt[base + 4] : false, vals: ok ? { pre: dt[base], acc: dt[base + 1] } : null });

@@ -115,6 +115,8 @@ export const HELP = [
     what: 'A library instance has no library definition, or there are more than 8 instances.', fix: 'Open Library Manager and remove or re-add the instance.', go: 'libs' },
   // ---- guides (no Console message; opened from the MQTT card) ----
   // ---- guides: tags and the data table ----
+  { id: 'tp-pulse', group: 'Programs and rungs', title: 'TP, the pulse timer',
+    what: 'When the rung goes true, TP switches Tag.TT on for exactly the preset, whether the rung stays true or not. Use Tag.TT to drive an output. A new edge during the pulse is ignored. Tag.DN is on when the pulse is over and the rung is still true. RES ends the pulse, and it does not start again until the rung goes false and true. A program with a TP needs espLadder 0.6.0 on the board.', go: null },
   { id: 'slots-what', group: 'Tags and the data table', title: 'Editing tags without resetting the board',
     what: 'Every tag has a slot, its own place in the board\'s data table, and it keeps that slot for good. So in Online mode you can rename, reorder and delete tags and still press Download without losing the running values: timers keep counting, counters keep their counts, outputs stay as they are. Only tags you add get their start values. You never see or type slot numbers.' },
   { id: 'slots-holes', group: 'Tags and the data table', title: 'Holes and the percent used',

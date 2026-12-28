@@ -11,7 +11,7 @@ export const OPS = {
   BRS: 0x30, BRN: 0x31, BRE: 0x32,
   EQU: 0x40, NEQ: 0x41, GRT: 0x42, LES: 0x43, GEQ: 0x44, LEQ: 0x45,
   ADD: 0x50, SUB: 0x51, MUL: 0x52, DIV: 0x53, MOV: 0x54, CLR: 0x55,
-  TON: 0x60, TOF: 0x61, RTO: 0x62, CTU: 0x63, CTD: 0x64, RES: 0x65, ONS: 0x66,
+  TON: 0x60, TOF: 0x61, RTO: 0x62, CTU: 0x63, CTD: 0x64, RES: 0x65, ONS: 0x66, TP: 0x67,
   JSR: 0x70, RET: 0x71,
   LIB: 0x80,
   SCL: 0x56,
@@ -20,7 +20,7 @@ export const CONTACTS = ['XIC', 'XIO'];
 export const COILS = ['OTE', 'OTL', 'OTU'];
 export const COMPARES = ['EQU', 'NEQ', 'GRT', 'LES', 'GEQ', 'LEQ'];
 export const MATHS = ['ADD', 'SUB', 'MUL', 'DIV'];
-export const TIMERS = ['TON', 'TOF', 'RTO'];
+export const TIMERS = ['TON', 'TOF', 'RTO', 'TP'];
 export const COUNTERS = ['CTU', 'CTD'];
 export const CMP_SYM = { EQU: '=', NEQ: '<>', GRT: '>', LES: '<', GEQ: '>=', LEQ: '<=' };
 export const MATH_SYM = { ADD: '+', SUB: '-', MUL: '*', DIV: '/' };
@@ -97,7 +97,7 @@ export const INSTR = {
   ADD: ['a', 'b', 'dest'], SUB: ['a', 'b', 'dest'], MUL: ['a', 'b', 'dest'], DIV: ['a', 'b', 'dest'],
   SCL: ['a', 'inLo', 'inHi', 'outLo', 'outHi', 'dest'],
   MOV: ['a', 'dest'], CLR: ['dest'],
-  TON: ['tag'], TOF: ['tag'], RTO: ['tag'], CTU: ['tag'], CTD: ['tag'], RES: ['tag'], ONS: ['tag'],
+  TON: ['tag'], TOF: ['tag'], RTO: ['tag'], TP: ['tag'], CTU: ['tag'], CTD: ['tag'], RES: ['tag'], ONS: ['tag'],
   JSR: ['prog'], RET: [],
   LIB: [], // library function: fields come from the library manifest (see libs.js)
 };
@@ -110,12 +110,14 @@ export const INSTR_NAMES = {
   OTU: 'Output Unlatch',
   EQU: 'Equal', NEQ: 'Not equal', GRT: 'Greater than', LES: 'Less than', GEQ: 'Greater or equal', LEQ: 'Less or equal',
   ADD: 'Add', SUB: 'Subtract', MUL: 'Multiply', DIV: 'Divide', SCL: 'Scale', MOV: 'Move', CLR: 'Clear',
-  TON: 'Timer On Delay', TOF: 'Timer Off Delay', RTO: 'Retentive Timer On',
+  TON: 'Timer On Delay', TOF: 'Timer Off Delay', RTO: 'Retentive Timer On', TP: 'Timer Pulse',
   CTU: 'Count Up', CTD: 'Count Down', RES: 'Reset timer or counter', ONS: 'One Shot',
   JSR: 'Jump to Subroutine (run a program)', RET: 'Return',
   LIB: 'Library function',
   BR: 'Branch',
 };
+// A line of help for an instruction, shown in its tooltip and its properties
+export const INSTR_HINT = { TP: 'On during the pulse: .TT' };
 // Instructions that sit in a rung as a box (not a contact or coil symbol)
 export const isBox = (t) => !!INSTR[t] && !CONTACTS.includes(t) && !COILS.includes(t);
 // Instructions that belong at the right edge of a rung
@@ -274,6 +276,13 @@ export function flattenBranches(project) {
   for (const pr of project.programs || []) for (const r of pr.rungs || []) walk(r.elements || []);
   return hit;
 }
+// The names of the tags that a TP instruction uses, in any program (RES needs to know them, see the compiler).
+export function tpTagNames(project) {
+  const names = new Set();
+  const walk = (seq) => { for (const el of seq || []) { if (el.t === 'BR') (el.legs || []).forEach(walk); else if (el.t === 'TP' && el.tag) names.add(el.tag); } };
+  for (const pr of project.programs || []) for (const r of pr.rungs || []) walk(r.elements);
+  return names;
+}
 // True when this page was served by the controller itself (firmware 0.2.24+, GET /). The page then has no helper and
 // no computer: the controller it talks to is the address it was loaded from, whatever a project file says.
 export const BOARD = typeof window !== 'undefined' && !!window.ESPLADDER_BOARD;
@@ -385,5 +394,6 @@ export const BOARD_EDITOR_FW = '0.2.24';  // firmware that can store and serve t
 export const EDITOR_FW = '0.5.0';  // firmware version this editor expects (firmware/src/main.cpp FW_VERSION)
 export const MQTT_DEV_FW = '0.2.23';  // device sources 14 to 17 (MQTT status) need at least this firmware
 export const CORE_LOAD_FW = '0.2.18';  // device source 13 (Library core busy) needs at least this firmware
+export const TP_FW = '0.6.0';      // runs the TP pulse timer
 export const PKG_FW = '0.5.0';     // reads LDR6 packages (every program the editor writes)
 export const RETAIN_FW = '0.2.21';   // retained tag values (NVS save/restore across power cycles)
