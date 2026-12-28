@@ -294,9 +294,13 @@ export function boardHeader(b) {
 
 // The platformio.ini section between BOARD-BEGIN and BOARD-END
 export function boardIni(b) {
+  // The C3, C6 and H2 have only the chip's own USB port. Serial on USB does not build there unless this is said too, and
+  // PlatformIO's board files do not say it.
+  const flags = [...b.pio.flags];
+  if (/^ESP32-(C3|C6|H2)$/.test(b.chip) && flags.some((f) => /ARDUINO_USB_CDC_ON_BOOT=1/.test(f)) && !flags.some((f) => /ARDUINO_USB_MODE/.test(f))) flags.push('-DARDUINO_USB_MODE=1');
   return `[env:${b.pioEnv || b.id}]
 ${b.pio.platform ? `platform = ${b.pio.platform}\n` : ''}board = ${b.pio.board}
 ${b.pio.extra.map((x) => x + '\n').join('')}build_flags =
     \${env.build_flags}
-${b.pio.flags.map((f) => `    ${f}\n`).join('')}`;
+${flags.map((f) => `    ${f}\n`).join('')}`;
 }

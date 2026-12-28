@@ -1,10 +1,11 @@
 # TODO - espLadder
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-28_
 
 ## In Progress
 <!-- Claude manages this section -->
 
 ## Up Next
+- **Everything over USB (branch usb-everywhere, firmware 0.6.0), still to try:** the WiFi login over USB on a real board (type a login, then see `joined`); MQTT to a broker while Online over USB; a board with a UART USB chip (CP2102, CH340) and a C3 or C6 (these only compile); Windows; and a look at the board form, Forces entry, Preferences folder, label spacing and Console clearing on screen.
 - **Libraries tickets 6 to 11 on the real Waveshare ESP32-S3-POE-ETH-8DI-8RO** (PR 11, firmware not flashed by Claude). Nothing below has run on a board. In order:
   1. Blank board on USB. Paste `test/fixtures/waveshare_s3_poe_8di_8ro.json` in Add board (it adds `tca9554` with RO1 to RO8 on 101 to 108). Download. Make a BOOL output tag on RO1, Download again, toggle it: the relay clicks. **Power the board off and on: no relay may move at power-up.** (This is the bug the old built-in code had; `tca9554` writes the outputs off before it enables them.)
   2. Inputs: tags on DI1 to DI8, check each follows its opto input. The board definition's `invert` and `pull` for them came from a community ESPHome config, not from Waveshare: check them. Also check the relays are not inverted.
@@ -54,6 +55,7 @@ _Last updated: 2026-12-25_
 - Optional wording change in the helper's "PlatformIO not found" message (points at pip), owner's call
 
 ## Done
+- 2026-12-28: Everything over USB, tried on the real Waveshare ESP32-S3-POE-ETH-8DI-8RO: Download, Online, live values, set, forces, trends, project copy, a download that keeps values, the TP pulse timer (200 ms was 20 scans, relay 1 followed). Faults found and fixed there: a restart loop with Ethernet and no cable (`NETWORK_EVENTS_MUTEX`), the helper restarting the board each time it opened the port (RTS must drop before DTR), requests giving up before the board had started, about one write in three stalling in the core's USB send buffer (`usbKick`), and new C3 and C6 boards not building.
 - 2026-11-22: USB download and Send WiFi over USB now go through the helper's serial bridge (helper/serialbridge.py with PlatformIO's pyserial, editor/js/helperserial.js) instead of Web Serial, so they work in Safari, Firefox and an app window. Web Serial stays as the fallback when there is no helper. Needs testing with a real board on Mac and Windows. Next: a native app window (WKWebView on Mac, WebView2 on Windows) in place of the browser.
 - 2026-10-31: Download now honours the USB choice beside it. Before, only firmware flashing used USB and every program went over WiFi. With a USB port picked, Download sends the program through the cable (Web Serial, firmware 0.2.27, one acknowledged chunk at a time); the pick is remembered across reloads; Online mode stays on WiFi.
 - 2026-10-29: Send WiFi over USB (Controller Properties, Network card): the board reads a one-line ESPLADDER-WIFI command on its USB serial port and saves the router login, restarting to join it. Editor side uses Web Serial (Chrome/Edge on localhost). Firmware 0.2.26. Compiles for heltec_v3; the serial path itself is tested only against a fake port.

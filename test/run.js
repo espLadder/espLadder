@@ -3379,6 +3379,10 @@ if (gpp.status === 0) {
     const all = [...t.pins, ...t.reserved].map((p) => p.pin);
     ok(new Set(all).size === all.length && t.reserved.length > 0 && t.pins.some((p) => p.warn), `new ${c} board: no pin twice, has reserved pins and boot warnings`);
   }
+  for (const [c, want] of [['ESP32', 0], ['ESP32-S3', 0], ['ESP32-C3', 1], ['ESP32-C6', 1]]) {
+    const b = checkBoard({ ...newBoardDef(c), name: 'T', id: 'my_test_board' }).board, n = (x) => (boardIni(x).match(/-DARDUINO_USB_MODE=1/g) || []).length;
+    ok(n(b) === want && n({ ...b, pio: { ...b.pio, flags: [...b.pio.flags, '-DARDUINO_USB_MODE=1'] } }) === 1, `the ${c} build says which USB port Serial is on ${want ? 'once' : 'only when the definition does'}`);
+  }
   ok(newBoardDef('ESP32').pins.filter((p) => p.caps === 'i').map((p) => p.pin).join() === '34,35,36,39' && newBoardDef('ESP32-C6').pio.platform.includes('pioarduino'), 'chip facts: ESP32 input only pins, C6 on the pioarduino platform');
   ok(idFromName('Waveshare S3 PoE (8 in)') === 'waveshare_s3_poe_8_in' && idFromName('A') === 'a_board' && idFromName('  ') === '' && idFromName('Mine', (x) => x === 'mine') === 'mine_2', 'the id is made from the name');
   ok(errorKey('"name" is missing or too long') === 'name' && errorKey('pins[3] needs a "pin" number from 0 to 54') === 'pin:3' && errorKey('pins pin 12: "caps" must be "io", "i" or "o"') === 'pinno:12'

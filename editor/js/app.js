@@ -55,7 +55,7 @@ let compileResult = null;
 let trendUI = null;
 let libView = null, libViewIx = 0; // library viewer tab (libview.js) and which library instance it shows
 let simPkg = null, simRt = null, simLast = 0, simTimer = null, liveTimer = null, polling = false, lastBits = '';
-let live = { ok: false, run: false, scan: '' };
+let live = { ok: false, run: false, scan: '' };   // asking: Online just started and the board has not answered or failed yet
 let liveProg = null; // online: own run time of each program in microseconds, from the board (last and longest)
 let helper = null;
 const dt = new Int32Array(DT_SIZE);
@@ -4586,8 +4586,8 @@ function updatePill() {
   }
   if (mode === 'live') {
     const ps = { pushing: ' \u00B7 pushing...', pending: ' \u00B7 changes not loaded, press Download', errors: ' \u00B7 fix errors before Download', layout: ' \u00B7 differs from device, press Download', failed: ' \u00B7 push failed' }[pushState] || ' \u00B7 in sync';
-    p.textContent = live.ok ? `Online ${live.run ? 'RUN' : 'STOP'}${ps}` : onUsb() ? 'The board on USB is not answering' : 'Device offline';
-    p.className = 'pill ' + (live.ok && !['errors', 'failed'].includes(pushState) ? 'ok' : 'bad');
+    p.textContent = live.ok ? `Online ${live.run ? 'RUN' : 'STOP'}${ps}` : live.asking ? 'Connecting to the board...' : onUsb() ? 'The board on USB is not answering' : 'Device offline';
+    p.className = 'pill ' + (live.asking ? '' : live.ok && !['errors', 'failed'].includes(pushState) ? 'ok' : 'bad');
     p.title = live.ok ? `Scan ${live.scan}. Press Download to load edits into the running device without stopping it.` : '';
   }
   else if (mode === 'sim') { p.textContent = 'Simulating \u25BE'; p.className = 'pill ok'; }
@@ -4661,7 +4661,7 @@ async function pollLive() {
     updateProgTimes();
     if (usbSilent) { usbSilent = false; cons('info', 'The board on USB is back.'); }
     if (s.data !== lastBits) { lastBits = s.data; dev.decodeTable(s.data, dt); refreshRungs(); if (tab === 'tags') refreshValues(); }
-  } catch { live.ok = false; if (onUsb() && !usbSilent) { usbSilent = true; cons('error', 'The board on USB is not answering. It keeps trying.', false, null, 'board'); } }
+  } catch { live.ok = live.asking = false; if (onUsb() && !usbSilent) { usbSilent = true; cons('error', 'The board on USB is not answering. It keeps trying.', false, null, 'board'); } }
   polling = false;
   updatePill();
 }
@@ -4698,6 +4698,7 @@ function setMode(m) {
     }
   } else if (m === 'live') {
     dt.fill(0); lastBits = ''; lastIoEv = -1;
+    live = { ok: false, run: false, scan: '', asking: true };
     syncDeviceState();
     pollLive();
     liveTimer = setInterval(pollLive, 250);

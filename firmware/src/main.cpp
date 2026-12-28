@@ -147,12 +147,16 @@ static String bytesToHex(const uint8_t* b, size_t n) {
 // A pin entry of the program is a GPIO of the board (source 0) or a pin a library supplies (source 1), see ladder_vm.h.
 // Library pins are read once before a scan and written once after it, a chip at a time (pinrt_core.h), not one pin at a time.
 // espLadder owns the I2C bus and hands it to the libraries: they never start Wire themselves.
-// Two I2C buses at most (one on the ESP32-C3 and C6: SOC_I2C_NUM), 400 kHz, a 10 ms timeout, and one lock per bus held for one
+// Two I2C buses at most (one on the ESP32-C3 and C6: SOC_HP_I2C_NUM; SOC_I2C_NUM also counts the C6's low power one, which Wire does not drive), 400 kHz, a 10 ms timeout, and one lock per bus held for one
 // transfer at a time, so the scan and the background retry of a lost chip never mix two transfers on the wires.
-#ifndef SOC_I2C_NUM
-  #define SOC_I2C_NUM 1
+#if defined(SOC_HP_I2C_NUM)
+  #define I2C_BUSES SOC_HP_I2C_NUM
+#elif defined(SOC_I2C_NUM)
+  #define I2C_BUSES SOC_I2C_NUM
+#else
+  #define I2C_BUSES 1
 #endif
-#if SOC_I2C_NUM > 1
+#if I2C_BUSES > 1
   #define PIN_BUSES 2
   #define WIRE_SECOND (&Wire1)
 #else
