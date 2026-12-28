@@ -62,7 +62,14 @@ export function flowRung(project, rung, rungIdx, dt) {
       map.set(key, { in: inp, out: inp, bit: ok ? !!dt[base + 4] : false, vals: ok ? { pre: dt[base], acc: dt[base + 1] } : null });
       return inp;
     }
-    // coils, ONS, JSR, RET: power shows the input, the tag state shows what a latch holds
+    if (el.t === 'ONS') {
+      // On for one scan only. The table is read after the scan, when the tag already holds the input, so the wire after it
+      // is dark while the rung stays on: what follows ran once and is not running now.
+      const bit = el.tag ? bitOf(project, dt, el.tag) : false, out = inp && !bit;
+      map.set(key, { in: inp, out, bit });
+      return out;
+    }
+    // coils, JSR, RET: power shows the input, the tag state shows what a latch holds
     map.set(key, { in: inp, out: inp, bit: el.tag ? bitOf(project, dt, el.tag) : false });
     return inp;
   };

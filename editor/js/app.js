@@ -1,4 +1,4 @@
-import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW, TP_FW, INSTR_HINT, tpTagNames } from './model.js';
+import { tagMembers, PIN_KINDS, isPinKind, isInKind, kindLabel, PULSE_EDGES, REAL_MEMBERS, tagLayout, flattenBranches, emptyProject, newProject, newTag, validName, tagByName, tagSlot, getSeq, getEl, splitElPath, DT_SIZE, CONTACTS, COILS, KINDS, kindsFor, deviceSources, deviceSource, INSTR_NAMES, INSTR, isBox, isOutputLike, adopt, slotBase, compactSlots, slotUsage, slotLayout, presetValues, presetChanges, ownOnsTags, bumplessOver, TYPES, MEMBERS, BOOL_MEMBERS, TIMERS, COUNTERS, PROG_MODE_NAMES, PARAM_LABEL, parseRef, EDITOR_FW, CORE_LOAD_FW, MQTT_DEV_FW, RETAIN_FW, PKG_FW, TP_FW, INSTR_HINT, tpTagNames } from './model.js';
 import { compileProject } from './compiler.js';
 import { parsePackage, crc32, OLD_PACKAGE } from './package.js';
 import { scan, createRuntime, initTable, applyForces } from './vm.js';
@@ -291,6 +291,7 @@ function changed(skipPersist) {
   compileResult = compileProject(project, board());
   if (compileResult.ok) consClear('download');   // "stopped: the program has errors" is no longer true
   renderConsole();
+  if (mode === 'live') sendPresets(true);   // first: it puts the new number in the live table, so the box shows it
   renderAll();
   if (mode === 'live') schedulePush();
   bgNoteChange();
@@ -721,7 +722,9 @@ function pasteRungs() {
   else if (sel && sel.kind === 'el') at = +splitElPath(sel.path).seqPath.match(/^r(\d+)/)[1] + 1;
   else if (sel && sel.kind === 'slot') at = +sel.seq.match(/^r(\d+)/)[1] + 1;
   snap();
-  project.rungs.splice(at, 0, ...rungClip.map((x) => JSON.parse(JSON.stringify(x))));
+  const added = rungClip.map((x) => JSON.parse(JSON.stringify(x)));
+  project.rungs.splice(at, 0, ...added);
+  added.forEach((x) => ownOnsTags(project, x.elements));
   sel = { kind: 'rung', a: at, b: at + rungClip.length - 1 };
   changed();
 }
@@ -800,7 +803,8 @@ function insertInstr(type, tpl, quiet, opts = {}) {
     const el = tpl ? JSON.parse(JSON.stringify(tpl)) : { t: type };
     if (!tpl) for (const f of INSTR[type] || ['tag']) el[f] = '';
     seq.splice(sel.idx, 0, el);
-    sel = { kind: 'el', path, editField: quiet ? null : isBox(type) ? 'params' : 'tag' };
+    ownOnsTags(project, [el]);
+    sel = { kind: 'el', path, editField: quiet || type === 'ONS' ? null : isBox(type) ? 'params' : 'tag' };
   }
   changed();
 }
@@ -1783,7 +1787,7 @@ function openNewTagsTable(tagNames) {
   document.body.appendChild(d);
   d.style.left = `${Math.max(16, Math.min((window.innerWidth - d.offsetWidth) / 2, window.innerWidth - d.offsetWidth - 16))}px`;
   d.style.top = `${Math.max(16, Math.min((window.innerHeight - d.offsetHeight) / 2, window.innerHeight - d.offsetHeight - 16))}px`;
-  const close = () => { d.remove(); renderAll(); };
+  const close = () => { d.remove(); if (mode === 'live') { sendPresets(true); schedulePush(); } renderAll(); };
   const cancel = () => { d.remove(); while (undoStack.length > newTagSessionDepth && undoStack.length) undo(false); renderAll(); };
   d.addEventListener('change', (e) => {
     const row = e.target.closest('tr[data-name]');
@@ -1856,7 +1860,7 @@ function openNewTagDialog(tagName, hint, path) {
   d.style.top = `${Math.min(r.bottom + 6, window.innerHeight - 290)}px`;
   // the tag already exists when this opens (the rung needed it); Cancel takes back the edit that made it
   const depth = undoStack.length;
-  const close = () => { d.remove(); renderAll(); };
+  const close = () => { d.remove(); if (mode === 'live') { sendPresets(true); schedulePush(); } renderAll(); };
   const cancel = () => { d.remove(); while (undoStack.length >= depth && undoStack.length) undo(false); renderAll(); };
   d.addEventListener('change', (e) => {
     const f = e.target.dataset.f;
@@ -2925,6 +2929,31 @@ async function runStop(on) {
 // per slot layout the board is running, null when the editor does not know it.
 let compactSure = false;
 let deviceSig = null, devicePushedCrc = null, pushTimer = null, pushBusy = false, pushState = '';
+let presetHold = false;   // another project was opened while Online: its numbers wait for a Download
+let boardPresets = null;   // the timer and counter numbers the board was last told (presetValues), null when not known
+// Online, a preset (or ACC) typed anywhere goes to the running board at once, like in other PLC software. The program with the
+// new start value still needs a Download, which also sends what could not be written here.
+let seenPresets = '';   // the numbers in the project at the last look, to notice one typed while the board runs another program
+async function sendPresets(typed) {
+  const seen = JSON.stringify([...presetValues(project)]), edited = seen !== seenPresets;
+  seenPresets = seen;
+  if (typed && presetHold) return false;
+  if (typed && edited && !bumplessOver(deviceSig, project)) toast('Saved in the project. Press Download to put it on the board.');
+  const list = bumplessOver(deviceSig, project) ? presetChanges(project, deviceSig, boardPresets) : [];
+  if (!list.length) return true;
+  const was = boardPresets;
+  boardPresets = presetValues(project);
+  for (const c of list) dt[c.slot] = c.value;
+  try {
+    for (const c of list) { const r = await dev.setValue(curHost(), c.slot, c.value); if (r && r.ok === false) throw new Error(r.err || 'rejected'); }
+    if (typed) toast(`${list.map((c) => `${c.name} is ${c.value}`).join(', ')} on the board now. Press Download to keep it after a restart.`);
+    return true;
+  } catch (err) {
+    boardPresets = was; lastBits = '';   // show what the board really has; the next change or Download tries again
+    toast(`Could not change ${list.map((c) => c.name).join(', ')} on the board: ${err.message}. It is saved in the project.`);
+    return false;
+  }
+}
 const progCrc = () => (compileResult && compileResult.ok ? crc32(compileResult.bytes.subarray(0, compileResult.bytes.length - 4)) : null);
 // After "could not reach" during a download: ask again a few seconds later and say whether the board restarted and why.
 function explainReset(host) {
@@ -2953,6 +2982,8 @@ async function pushProgram(keep) {
   if (!res.ok) { fail(errText(res.err), null, 'download'); return false; }
   cons('info', `Sent ${compileResult.bytes.length} bytes to ${hostName()}${keep ? ' (kept values)' : ''}`);
   deviceSig = slotLayout(project); devicePushedCrc = progCrc();
+  presetHold = false;
+  if (!keep || await sendPresets(false)) boardPresets = presetValues(project);
   if (!onUsb()) rememberProg(project.deviceHost);
   drawPortList(); fillFwPort();
   await sendMqttMap();
@@ -3119,7 +3150,7 @@ function openRecovered(r) {
   p.libs = p.libs || [];
   p.deviceHost = r.host;
   p.recovered = recoveredMark(r);
-  snap(); project = p; sel = null; tab = 'program';
+  presetHold = true; snap(); project = p; sel = null; tab = 'program';
   changed();
   // Proof it is the same program: compile the recovered project and compare with what the board reports it is running.
   project.recovered.verified = !!compileResult.ok && progCrc() === (r.info.crc >>> 0);
@@ -3544,11 +3575,11 @@ async function usbPrepare(port) {
 
 // On entering Online mode: if the device runs what the editor has compiled, the layout is known and edits can be bumpless.
 async function syncDeviceState() {
-  deviceSig = null; devicePushedCrc = null; pushState = ''; deviceMap = null;
+  deviceSig = null; devicePushedCrc = null; boardPresets = null; presetHold = false; seenPresets = JSON.stringify([...presetValues(project)]); pushState = ''; deviceMap = null;
   readDeviceForces();
   try {
     const i = await dev.getInfo(curHost());
-    if (compileResult.ok && i.hasProgram && i.crc === progCrc()) { deviceSig = slotLayout(project); devicePushedCrc = i.crc; }
+    if (compileResult.ok && i.hasProgram && i.crc === progCrc()) { deviceSig = slotLayout(project); devicePushedCrc = i.crc; boardPresets = presetValues(project); }
     else if (compileResult.ok && i.hasProgram) pushState = 'layout';
   } catch { /* offline, the pill shows it */ }
   updatePill();
@@ -4720,7 +4751,7 @@ async function renameProject() {
 }
 async function newProjectFile() {
   if (!(await askConfirm('New project', 'Start a new project? Unsaved changes in the current one are lost (Undo can bring them back).', 'New project'))) return;
-  snap(); project = emptyProject(board()); sel = null; tab = 'program'; fileHandle = null; changed(); toast('New project');
+  presetHold = true; snap(); project = emptyProject(board()); sel = null; tab = 'program'; fileHandle = null; changed(); toast('New project');
 }
 // The file the project was last opened from or saved to. Save writes back to it, like any desktop program;
 // browsers without the file picker fall back to a download.
@@ -4992,7 +5023,7 @@ function loadText(text) {
   try {
     const p = JSON.parse(text);
     if (p.format !== 'esp32-ladder' || !(Array.isArray(p.rungs) || Array.isArray(p.programs)) || !Array.isArray(p.tags)) throw new Error('not a ladder project');
-    snap(); project = adopt(p); project.libs = project.libs || []; sel = null; fileHandle = null; changed();
+    presetHold = true; snap(); project = adopt(p); project.libs = project.libs || []; sel = null; fileHandle = null; changed();
     toast('Project loaded');
     offerRequires(board());
     return true;

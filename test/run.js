@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, bumplessOver, compactSlots, newTag, parseRef, kindsFor, tpTagNames, TIMERS, TP_FW } from '../editor/js/model.js';
+import { newProject, emptyProject, tagSlot, DT_SIZE, adopt, flattenBranches, slotMap, slotUsage, slotLayout, presetValues, presetChanges, ownOnsTags, bumplessOver, compactSlots, newTag, parseRef, kindsFor, tpTagNames, TIMERS, TP_FW } from '../editor/js/model.js';
 import { espotaSend } from '../helper/espota.js';
 import { startMockOta } from './mock_arduinoota.js';
 import { checkBoard, boardHeader, boardIni, boardSource } from '../editor/js/boardcheck.js';
@@ -43,6 +43,18 @@ const mk = (p) => { const r = compileProject(p, v3); if (!r.ok) throw new Error(
   dt[S('Stop')] = 0; run(); ok(dt[S('Motor')] === 0, 'stays off');
   ok(pkg.inputs.length === 2 && pkg.outputs.length === 1, 'io map has 2 inputs and 1 output');
   ok(pkg.inputs[0].bit === S('Start') && pkg.inputs[0].invert === 1 && pkg.inputs[0].mode === 1, 'Start maps to slot with pullup and invert');
+}
+
+// 2a. A one shot gets its own tag when it is placed or pasted
+{
+  const p = newProject(v3), a = { t: 'ONS', tag: '' }, b = { t: 'ONS', tag: '' };
+  p.programs[0].rungs = [{ comment: '', elements: [a, { t: 'BR', legs: [[b], []] }] }];
+  ok(ownOnsTags(p, p.programs[0].rungs[0].elements).join() === 'Ons1,Ons2' && a.tag === 'Ons1' && b.tag === 'Ons2', 'ONS: each one placed gets its own tag, also in a branch');
+  ok(p.tags.filter((t) => /^Ons/.test(t.name)).every((t) => t.kind === 'memory' && t.type === 'BOOL'), 'ONS: the tag is a BOOL memory tag');
+  const copy = { t: 'ONS', tag: 'Ons1' }; p.programs[0].rungs.push({ comment: '', elements: [copy] }); ownOnsTags(p, [copy]);
+  ok(copy.tag === 'Ons3' && a.tag === 'Ons1', 'ONS: a pasted copy gets a new tag, the first one keeps its own');
+  p.programs[0].rungs[0].elements.shift(); const back = { t: 'ONS', tag: 'Ons1' }; p.programs[0].rungs.push({ comment: '', elements: [back] });
+  ok(!ownOnsTags(p, [back]).length && back.tag === 'Ons1', 'ONS: cut and paste keeps the tag');
 }
 
 // 2b. New instructions on the JS VM
@@ -107,6 +119,14 @@ const mk = (p) => { const r = compileProject(p, v3); if (!r.ok) throw new Error(
   const b0 = dt[S('B')];
   dt[S('En')] = 1; run(); run(); run();
   ok(dt[S('B')] === b0 + 1, 'ONS runs once');
+  {
+    const { flowRung } = await import('../editor/js/flow.js');
+    const r = p.programs[0].rungs[8], f = () => flowRung(p, r, 8, dt).map;
+    let m = f();
+    ok(m.get('r8.1').in === true && m.get('r8.1').out === false && m.get('r8.2').in === false, 'ONS on screen: after its one scan the rest of the rung is dark, though the rung stays on');
+    dt[S('En')] = 0; run(); dt[S('En')] = 1; m = f();
+    ok(m.get('r8.1').out === true, 'ONS on screen: lit when it is about to fire'); dt[S('En')] = 0; run(); dt[S('En')] = 1; run();
+  }
   ok(dt[S('Sub')] === 1, 'JSR runs the program');
   ok(dt[S('A')] === 7, 'RET stops the called program');
   ok(Math.abs(fv[S('R')] - 1.5 * 8) < 1e-5 || fv[S('R')] > 1.5, 'REAL multiply runs');
@@ -2316,6 +2336,18 @@ function crossCheck(name, proj, vectors, hooks) {
   ok(Buffer.compare(Buffer.from(bytes0), Buffer.from(compileProject(p, v3).bytes)) === 0, 'an old project compiles to exactly the same bytes');
   const dev = slotLayout(p);
   ok(bumplessOver(dev, p) && !bumplessOver(null, p), 'same layout is bumpless, unknown board layout is not');
+  // a preset typed while Online: a download that keeps the values keeps the board's old preset, so it is written by itself
+  {
+    const q = JSON.parse(JSON.stringify(p)), T = q.tags.find((x) => x.name === 'T'); T.preset = 200;
+    const known = presetValues(q), lay = slotLayout(q);
+    ok(presetChanges(q, lay, known).length === 0, 'preset online: nothing changed, nothing is written');
+    T.preset = 400;
+    ok(JSON.stringify(presetChanges(q, lay, known)) === JSON.stringify([{ name: 'T.PRE', slot: tagSlot(q, 'T.PRE'), value: 400 }]), 'preset online: the changed number is written to its slot, and only that one');
+    ok(!presetChanges(q, null, known).length && !presetChanges(q, lay, null).length, 'preset online: nothing is written to a board whose layout is not known');
+    ok(!presetChanges(q, lay.map((x, i) => (i === tagSlot(q, 'T.PRE') ? 'other' : x)), known).length, 'preset online: a slot the board uses for something else is left alone');
+    const N = newTag(q, 'memory', 'TIMER'); N.name = 'New1'; N.preset = 50; q.tags.push(N); tagSlot(q, 'New1');
+    ok(presetChanges(q, lay, known).every((c) => c.name === 'T.PRE'), 'preset online: a tag the board does not have yet waits for the Download');
+  }
   // rename and reorder move nothing
   p.tags[1].name = 'Renamed';
   ok(tagSlot(p, 'Renamed') === 1 && bumplessOver(dev, p), 'rename keeps the slot and is bumpless');

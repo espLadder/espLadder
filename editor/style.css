@@ -718,6 +718,7 @@ html:has(.modal:not(.hidden)), body:has(.modal:not(.hidden)) { overflow: hidden;
 .bftab td.c, .bftab th:nth-child(4) { text-align: center; }
 .bftab input:not([type=checkbox]), .bftab select { width: 100%; box-sizing: border-box; min-width: 0; }
 .bftab input[type=number] { width: 72px; }
+.bftab td[data-l="Direction"] { min-width: 160px; }
 .bftab tr.bad > td { background: color-mix(in srgb, var(--bad) 10%, transparent); }
 .bflib { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
 .bflib.bad { border-color: var(--bad); }
