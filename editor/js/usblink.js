@@ -12,6 +12,7 @@ export const USB_HTTP_FW = '0.6.0';   // firmware that has these lines (its /api
 const TAG = 'ESPLADDER-HTTP';
 const CHUNK = 192;                    // body bytes in one DATA line
 let IDLE_MS = 4000;                 // the port is let go this long after the last request when nothing holds it
+let BOOT_MS = 22000;                 // a board that has not answered since the port opened may be starting: up to 15 s joining WiFi, and more
 const GONE_MS = 1000;                 // after the port failed, further requests fail at once for this long
 
 const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
@@ -61,6 +62,7 @@ let nextId = 1 + Math.floor(Math.random() * 60000);
 const newId = () => { nextId = nextId >= 65535 ? 1 : nextId + 1; return nextId; };
 
 export const setIdleMs = (ms) => { IDLE_MS = ms; };   // for tests
+export const setBootMs = (ms) => { BOOT_MS = ms; };   // for tests
 // How a name like "/dev/cu.usbserial-0001" (or "" for the only board) becomes a port object. app.js sets this.
 export const setResolver = (fn) => { resolver = fn; };
 // Keep the port open (Online mode) or stop doing so. Counted, so two users do not undo each other.
@@ -137,7 +139,11 @@ async function openLink(key) {
 // One try. Resolves { status, type, bytes }. Throws an Error with .retry true when the same request may be sent again
 // (nothing ran on the board yet, or it only reads) and .ran true when a POST may already have run.
 async function attempt(key, method, path, bytes, type, timeout) {
-  const l = await openLink(key);
+  let l = await openLink(key);
+  // A POST with no body runs as soon as its BEGIN arrives, so it cannot be sent again and again to a board that may still be
+  // starting. A harmless GET goes first and waits for the board.
+  if (method === 'POST' && !bytes.length && !l.answered) { await attempt(key, 'GET', '/api/info', bytes, '', timeout); l = await openLink(key); }
+  const limit = l.answered ? timeout : Math.max(timeout, BOOT_MS);   // how long the board may stay quiet before the first answer
   const id = newId();
   const q = [];                       // lines from the board for this id
   let wake = null;
@@ -156,18 +162,17 @@ async function attempt(key, method, path, bytes, type, timeout) {
   try {
     const begin = beginLine(id, method, safePath(path), bytes.length, oneWord(type));
     // The BEGIN is sent again while the board stays quiet on a port that has not answered yet (opening the port can restart
-    // the board), unless sending it twice could run a POST twice: a POST with no body runs at once.
-    const again = !(method === 'POST' && bytes.length === 0);
+    // the board).
     const t0 = Date.now();
     let m = null;
     await write(begin);
     if (bytes.length) {
       for (;;) {
-        m = await next(again && !l.answered ? Math.min(900, timeout) : timeout);
+        m = await next(!l.answered ? Math.min(900, timeout) : timeout);
         if (m && m.kind === 'READY') break;
         if (m && m.kind === 'ERR') return fail(`the board said ${m.word}`, { retry: m.word !== 'memory' && m.word !== 'server', word: m.word });
         if (m) continue;
-        if (Date.now() - t0 >= timeout) return fail('the board did not answer', { retry: true, code: 'silent' });
+        if (Date.now() - t0 >= limit) return fail('the board did not answer', { retry: l.answered, code: 'silent' });
         if (l.answered) return fail('the board did not answer', { retry: true, code: 'silent' });
         await write(begin);
       }
@@ -194,11 +199,11 @@ async function attempt(key, method, path, bytes, type, timeout) {
     // the answer
     let res = null, got = 0, parts = [], lastAt = Date.now();
     for (;;) {
-      const fresh = !res && !l.answered && again && !bytes.length;
+      const fresh = method === 'GET' && !res && !l.answered;   // a POST that runs at once is never sent twice
       m = await next(fresh ? Math.min(900, timeout) : Math.max(50, timeout - (Date.now() - lastAt)));
       if (!m) {
-        if (fresh && Date.now() - t0 < timeout) { await write(begin); continue; }
-        return fail('the board did not answer', { retry: true, code: 'silent' });
+        if (fresh && Date.now() - t0 < limit) { await write(begin); continue; }
+        return fail('the board did not answer', { retry: l.answered, code: 'silent' });
       }
       lastAt = Date.now();
       if (m.kind === 'ERR') return fail(`the board said ${m.word}`, { retry: m.word !== 'memory' && m.word !== 'server', word: m.word });

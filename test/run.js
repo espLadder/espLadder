@@ -1551,7 +1551,7 @@ function crossCheck(name, proj, vectors, hooks) {
   globalThis.fetch = (u, o) => { seen.push(String(u)); return realFetch(u, o); };
   const port = createMockUsb({ base: B });
   ul.setResolver(async (name) => (name === '/dev/cu.gone' ? null : port));
-  ul.setIdleMs(150);
+  ul.setIdleMs(150); ul.setBootMs(300);
   const H = 'usb:/dev/cu.mock';
   const jj = (u) => realFetch(B + u).then((r) => r.json());
   try {
@@ -1619,6 +1619,16 @@ function crossCheck(name, proj, vectors, hooks) {
     ok((await ui.usbInfo(port, 3000)).info.usbhttp === undefined, 'usb: the older info line still works (no usbhttp from old firmware)');
     port.oldFirmware = false;
     ok((await ui.usbInfo(port, 3000)).info.usbhttp === true, 'usb: the info line of a 0.6.0 board says usbhttp');
+
+    // a board that is still starting (opening the port can restart it): the request waits longer than its own timeout, on one
+    // open port, and a POST with no body still runs once
+    for (const [what, go, hit] of [['GET', () => ul.request(port, 'GET', '/api/info', { timeout: 300 }), '/api/info'], ['POST', () => ul.request(port, 'POST', '/api/restart', { timeout: 300 }), '/api/restart']]) {
+      await ul.release(); ul.setBootMs(6000); port.oldFirmware = true; port.requests.length = 0;
+      const oB = port.opens; setTimeout(() => { port.oldFirmware = false; }, 1500);
+      const a = await go().catch((e) => e);
+      ok(a.status === 200 && port.opens === oB + 1 && (what === 'GET' || port.requests.filter((q) => q.path === hit).length === 1), `usb: a ${what} waits for a board that is still starting, without opening the port again`);
+    }
+    ul.setBootMs(300);
 
     // unplugged, and plugged in again
     await dv.getInfo(H);
