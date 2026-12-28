@@ -1776,6 +1776,14 @@ function crossCheck(name, proj, vectors, hooks) {
     ok(/device tag/.test(t({ t: 'XIC', tag: 'Wifi' }, 'sim').error || ''), 'toggle: a device tag is refused');
     ok(t({ t: 'TON', tag: 'Steps' }, 'sim') === null && t({ t: 'ADD', dest: 'Steps' }, 'sim') === null && t({ t: 'BR', legs: [] }, 'sim') === null && t(null, 'sim') === null, 'toggle: instructions with no bit do nothing');
     ok(t({ t: 'XIC', tag: 'Steps' }, 'sim') === null && t({ t: 'XIC', tag: 'Ghost' }, 'sim') === null, 'toggle: a number tag or an unknown tag does nothing');
+    p.tags.push({ name: 'Tm', type: 'TIMER', kind: 'memory', preset: 100 });
+    ok(/set by its timer/.test(t({ t: 'XIC', tag: 'Tm.TT' }, 'live').error || ''), 'toggle: a timer bit says why it cannot be toggled');
+    {
+      const src = fs.readFileSync(path.join(here, '..', 'editor/js/app.js'), 'utf8');
+      ok(/if \(mode !== 'edit' && pressToggle\(e\)\) return;/.test(src), 'toggle: works Online too, where the rungs can be edited');
+      ok(/tab !== 'program' \|\| pressed\) return;/.test(src), 'toggle: the rungs are not redrawn while a button is down, a redraw would lose the click');
+      ok(/isBitEl\(el\) && elY\(e, t\) >= NAME_H/.test(src), 'toggle: only on the symbol, a double-click on the tag name edits it');
+    }
     setForce(p, 'Flag', 0);
     ok(/is forced/.test(t({ t: 'XIC', tag: 'Flag' }, 'sim').error || ''), 'toggle: a forced tag says so instead of silently not changing');
     p.forcesOn = false;

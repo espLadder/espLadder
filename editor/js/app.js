@@ -35,7 +35,7 @@ import { usbInfo as usbInfoRaw, usbSetRun as usbSetRunRaw, USB_INFO_FW } from '.
 import { readProjectOverUsb as readProjectOverUsbRaw, PROJ_USB_FW } from './usbproj.js';
 import * as usblink from './usblink.js';
 import { spCheck, spText, spSummary, spStatus, SP_DEF_NTP } from './sparkplug.js';
-import { parseForceInput, forcesOnTag, clearTagForces, forceList, forceSlots, forceText, forceOf, setForce, clearForce, clearAllForces, forcedRefs, forces as forceArr, forcesOn, checkForce, canForce, normForce, forceText1, forceSummary, toggleTarget, MAX_FORCES, FORCE_FW, SET_FW } from './force.js';
+import { isBitEl, parseForceInput, forcesOnTag, clearTagForces, forceList, forceSlots, forceText, forceOf, setForce, clearForce, clearAllForces, forcedRefs, forces as forceArr, forcesOn, checkForce, canForce, normForce, forceText1, forceSummary, toggleTarget, MAX_FORCES, FORCE_FW, SET_FW } from './force.js';
 // While Online the USB port is held by usblink.js. What opens the port itself (the older USB lines, a firmware upload) waits
 // for it to let go, and the port is given back afterwards.
 const usbExcl = (f) => async (...a) => { const back = await usblink.pause(); try { return await f(...a); } finally { back(); } };
@@ -311,6 +311,11 @@ function flowFor(ri) { return mode === 'edit' ? null : flowRung(project, project
 const rungsWidth = () => Math.max(0, ($('#rungs')?.clientWidth || 0) - 2);
 function rungSvg(ri) { return renderRung(project, ri, { flow: flowFor(ri), sel, edit: ed(), forced: forcedRefs(project), forcesOn: forcesOn(project), minW: Math.max(rungsWidth(), ...project.rungs.map((_, i) => rungNeed(project, i))) }); }
 
+// A wide rung is drawn smaller to fit, so its comment line has to shrink with it or it covers the tag names.
+function fitComments() {
+  const s = $('#rungs svg.rungsvg'), h = s ? s.getBoundingClientRect().height : 0;
+  if (h) $('#rungs').style.setProperty('--rs', Math.min(1, h / s.height.baseVal.value).toFixed(3));
+}
 function renderProgram() {
   const rungs = project.rungs.map((r, ri) => `
     <div class="rung" data-ri="${ri}">
@@ -320,6 +325,7 @@ function renderProgram() {
       <div class="svgwrap">${rungSvg(ri)}</div>
     </div>`).join('');
   $('#rungs').innerHTML = rungs + (ed() ? `<button class="addrung" data-act="rungadd" data-ri="${project.rungs.length - 1}">+ Add rung</button>` : '');
+  fitComments();
   renderProgBar();
   fitPalette();
   renderProps();
@@ -328,7 +334,7 @@ function renderProgram() {
 }
 
 function refreshRungs() {
-  if (tab !== 'program') return;
+  if (tab !== 'program' || pressed) return;
   const wraps = document.querySelectorAll('#rungs .svgwrap');
   wraps.forEach((w, ri) => { if (project.rungs[ri]) w.innerHTML = rungSvg(ri); });
 }
@@ -342,8 +348,8 @@ function renderProps() {
   const p = $('#props');
   if (!ed()) {
     p.innerHTML = mode === 'sim'
-      ? '<h4>Simulation</h4><p class="muted">Runs the compiled bytecode in this browser. Double-click (double-tap on a touch screen) a contact or coil to toggle its bit.</p>'
-      : '<h4>Online</h4><p class="muted">Showing live data from the ESP32. Double-click or double-tap a contact or coil to toggle a memory or output bit (inputs need a force). Switch to Edit to change the program, then download again.</p>';
+      ? '<h4>Simulation</h4><p class="muted">Runs the compiled bytecode in this browser. Double-click (double-tap on a touch screen) the symbol of a contact or coil to toggle its bit.</p>'
+      : '<h4>Online</h4><p class="muted">Showing live data from the ESP32. Double-click or double-tap the symbol of a contact or coil to toggle a memory or output bit (inputs need a force). Switch to Edit to change the program, then download again.</p>';
     return;
   }
   if (!sel) { p.innerHTML = '<h4>Properties</h4><p class="muted">Click an instruction, then pick one from the bar to add it to the right. Or drag one from the bar onto a rung. Coils always go to the end.</p>'; return; }
@@ -858,6 +864,27 @@ function moveSlot(d) {
   renderAll();
 }
 
+// While the program runs the rungs are redrawn all the time, and the browser drops a click when what was pressed is gone by
+// the time the button is let go. So the redraw waits while a button or finger is down on the rungs.
+let pressed = false, toggledAt = 0;
+function releaseRungs(e) {
+  if (!pressed || (e.type === 'pointermove' && e.buttons)) return;
+  pressed = false;
+  if (mode !== 'edit') setTimeout(refreshRungs);
+}
+// How far down an instruction a click is, in drawing units (a wide rung is drawn smaller to fit).
+const elY = (e, t) => { const r = t.getBoundingClientRect(); return (e.clientY - r.top) * (t.height.baseVal.value / r.height); };
+const NAME_H = 18;   // a contact or coil: the tag name above this, the symbol below
+// Two quick presses on the symbol of the same contact or coil toggle it (on the name they edit it). True when this press did.
+function pressToggle(e) {
+  if (e.button !== 0 || e.isPrimary === false) return false;
+  const t = e.target.closest('[data-act="el"]'), el = t ? getEl(project, t.dataset.path) : null, now = Date.now();
+  const path = el && isBitEl(el) && elY(e, t) >= NAME_H ? t.dataset.path : '';
+  const again = !!path && lastClick.path === path && now - lastClick.at < 500;
+  lastClick = { path, at: again ? 0 : now };
+  if (again) { toggledAt = now; toggleBit(el); }
+  return again;
+}
 // Double-click in Simulate or Online: flip the instruction's bit once (see toggleTarget in force.js).
 async function toggleBit(el) {
   const r = toggleTarget(project, dt, el, mode);
@@ -876,7 +903,7 @@ async function toggleBit(el) {
 }
 
 function onRungsClick(e) {
-  if (suppressClick) return;
+  if (suppressClick || Date.now() - toggledAt < 400) return;   // the click that ends a double-click only toggles
   const t = e.target.closest('[data-act]');
   if (!t) return;
   const act = t.dataset.act;
@@ -887,13 +914,13 @@ function onRungsClick(e) {
   else if (act === 'leg' && ed()) { sel = { kind: 'leg', path: t.dataset.path, leg: +t.dataset.leg }; renderAll(); }
   else if (act === 'el') {
     if (ed()) {
-      const cel = getEl(project, t.dataset.path), top = e.clientY - t.getBoundingClientRect().top < (getEl(project, t.dataset.path)?.t === 'LIB' ? 19 : 24);
+      const cel = getEl(project, t.dataset.path), top = elY(e, t) < (cel?.t === 'LIB' ? 19 : cel && isBitEl(cel) ? NAME_H : 24);
       const wasSel = sel && sel.kind === 'el' && sel.path === t.dataset.path;
       // a single click on the instruction name or a parameter of an already selected instruction edits it
       // (double-click or double-tap toggles a bit in Simulate and Online; editing is also in the right-click menu, which a long press opens on touch)
       let ef = null;
       if (cel && cel.t !== 'BR') {
-        const rel = e.clientY - t.getBoundingClientRect().top, tc = [...TIMERS, 'CTU', 'CTD'].includes(cel.t);
+        const rel = elY(e, t), tc = [...TIMERS, 'CTU', 'CTD'].includes(cel.t);
         const lr = cel.t === 'LIB' ? resolveLib(project, cel) : null;
         const nrows = lr && !lr.error ? 1 + lr.fn.args.length + (lr.fn.ret ? 1 : 0) : 0;
         const row = nrows ? Math.floor((rel - 19) / 15) : -1; // library box: row 0 is the device, then each argument, then the result tag
@@ -906,12 +933,6 @@ function onRungsClick(e) {
       }
       sel = { kind: 'el', path: t.dataset.path, editField: ef };
       renderAll();
-    }
-    else {
-      // the rung is redrawn on the first click, so the browser's own dblclick never fires: time two clicks instead
-      const now = Date.now(), again = lastClick.path === t.dataset.path && now - lastClick.at < 450;
-      lastClick = { path: t.dataset.path, at: again ? 0 : now };
-      if (again) toggleBit(getEl(project, t.dataset.path));
     }
   } else if (ed()) {
     if (act === 'rungadd') { snap(); project.rungs.splice(ri + 1, 0, { comment: '', elements: [] }); sel = { kind: 'slot', seq: `r${ri + 1}`, idx: 0 }; changed(); }
@@ -1001,6 +1022,8 @@ function onPointerDown(e) {
 }
 // A finger on a rung only drags once it has been held still long enough (touch.js); a swipe scrolls the page.
 function onRungsPointerDown(e) {
+  pressed = true;
+  if (mode !== 'edit' && pressToggle(e)) return;
   onPointerDown(e);
   if (drag && e.pointerType === 'touch') drag.hold = true;
 }
@@ -5585,6 +5608,7 @@ async function init() {
   initTouch();
   initDrawer();
   $('#rungs').addEventListener('pointerdown', onRungsPointerDown);
+  for (const t of ['pointerup', 'pointercancel', 'pointermove']) window.addEventListener(t, releaseRungs, true);
   $('#rungs').addEventListener('contextmenu', onContextMenu);
 
   document.addEventListener('pointermove', onPointerMove);
@@ -5831,7 +5855,7 @@ async function init() {
     $('#projName').before(b);
   });
 
-  let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(refreshRungs, 120); });
+  let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { refreshRungs(); fitComments(); }, 120); });
   $('#palette').addEventListener('click', onPaletteGroup);
   $('#progbar').addEventListener('click', onProgBarClick);
   $('#progbar').addEventListener('contextmenu', onProgBarMenu);

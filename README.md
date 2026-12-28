@@ -45,7 +45,7 @@ build settings). Write one with the board definition skill or take one from the 
 4. Once the board is on WiFi it shows under WiFi devices in that list. The button next to Download runs (green) or stops (red) the program.
 
 ## Without hardware
-- **Simulate** mode runs the compiled bytecode in the browser. Double-click a contact or coil (double-tap on a touch screen) to toggle its bit.
+- **Simulate** mode runs the compiled bytecode in the browser. Double-click the symbol of a contact or coil (double-tap on a touch screen) to toggle its bit. This works Online too, where a double-click on the tag name edits it.
 - `node test/mock_device.js` starts a fake ESP32 on port 9092 for testing Download and Online mode (use `localhost:9092` as the device address).
 - `node test/run.js` runs the compiler tests and the firmware VM cross-check (needs g++).
 
