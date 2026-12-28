@@ -2930,8 +2930,12 @@ let presetHold = false;   // another project was opened while Online: its number
 let boardPresets = null;   // the timer and counter numbers the board was last told (presetValues), null when not known
 // Online, a preset (or ACC) typed anywhere goes to the running board at once, like in other PLC software. The program with the
 // new start value still needs a Download, which also sends what could not be written here.
+let seenPresets = '';   // the numbers in the project at the last look, to notice one typed while the board runs another program
 async function sendPresets(typed) {
+  const seen = JSON.stringify([...presetValues(project)]), edited = seen !== seenPresets;
+  seenPresets = seen;
   if (typed && presetHold) return false;
+  if (typed && edited && !bumplessOver(deviceSig, project)) toast('Saved in the project. Press Download to put it on the board.');
   const list = bumplessOver(deviceSig, project) ? presetChanges(project, deviceSig, boardPresets) : [];
   if (!list.length) return true;
   const was = boardPresets;
@@ -3568,7 +3572,7 @@ async function usbPrepare(port) {
 
 // On entering Online mode: if the device runs what the editor has compiled, the layout is known and edits can be bumpless.
 async function syncDeviceState() {
-  deviceSig = null; devicePushedCrc = null; boardPresets = null; presetHold = false; pushState = ''; deviceMap = null;
+  deviceSig = null; devicePushedCrc = null; boardPresets = null; presetHold = false; seenPresets = JSON.stringify([...presetValues(project)]); pushState = ''; deviceMap = null;
   readDeviceForces();
   try {
     const i = await dev.getInfo(curHost());

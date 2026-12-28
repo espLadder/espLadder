@@ -107,6 +107,14 @@ const mk = (p) => { const r = compileProject(p, v3); if (!r.ok) throw new Error(
   const b0 = dt[S('B')];
   dt[S('En')] = 1; run(); run(); run();
   ok(dt[S('B')] === b0 + 1, 'ONS runs once');
+  {
+    const { flowRung } = await import('../editor/js/flow.js');
+    const r = p.programs[0].rungs[8], f = () => flowRung(p, r, 8, dt).map;
+    let m = f();
+    ok(m.get('r8.1').in === true && m.get('r8.1').out === false && m.get('r8.2').in === false, 'ONS on screen: after its one scan the rest of the rung is dark, though the rung stays on');
+    dt[S('En')] = 0; run(); dt[S('En')] = 1; m = f();
+    ok(m.get('r8.1').out === true, 'ONS on screen: lit when it is about to fire'); dt[S('En')] = 0; run(); dt[S('En')] = 1; run();
+  }
   ok(dt[S('Sub')] === 1, 'JSR runs the program');
   ok(dt[S('A')] === 7, 'RET stops the called program');
   ok(Math.abs(fv[S('R')] - 1.5 * 8) < 1e-5 || fv[S('R')] > 1.5, 'REAL multiply runs');
